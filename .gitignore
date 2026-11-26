@@ -1,0 +1,89 @@
+HELP.md
+.gradle
+build/
+!gradle/wrapper/gradle-wrapper.jar
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+!**/src/main/**/bin/
+!**/src/test/**/bin/
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+out/
+!**/src/main/**/out/
+!**/src/test/**/out/
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+
+### VS Code ###
+.vscode/
+
+# 환경변수
+.env
+.env.*
+
+# Spring Boot local overrides
+
+# Shareable environment templates (no real secrets)
+!.env.example
+!.env.*.example
+
+# Additional local Spring Boot configuration formats
+application-local*.yaml
+application-local*.yml
+application-local*.properties
+application-secrets*.yaml
+application-secrets*.yml
+application-secrets*.properties
+
+# Logs, temporary files and JVM crash dumps
+logs/
+*.log
+*.tmp
+*.swp
+*~
+hs_err_pid*
+replay_pid*
+*.hprof
+
+# Test and coverage reports
+coverage/
+
+# Operating system files
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Private keys and local credential stores
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Environment backups and local data exports
+.env-*
+*.sql.gz
+*.dump
+*.pem
+.aws/
+.ssh/

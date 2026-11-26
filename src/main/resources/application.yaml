@@ -1,0 +1,23 @@
+spring:
+  application:
+    name: wooriduri
+  config:
+    import: optional:file:./.env[.properties]
+  jpa:
+    hibernate:
+      ddl-auto: none
+
+app:
+  datasource:
+    bank:
+      url: ${BANK_DATASOURCE_URL}
+      username: ${BANK_DATASOURCE_USERNAME}
+      password: ${BANK_MYSQL_ROOT_PASSWORD}
+    pg:
+      url: ${PG_DATASOURCE_URL}
+      username: ${PG_DATASOURCE_USERNAME}
+      password: ${PG_MYSQL_ROOT_PASSWORD}
+    platform:
+      url: ${PLATFORM_DATASOURCE_URL}
+      username: ${PLATFORM_DATASOURCE_USERNAME}
+      password: ${PLATFORM_MYSQL_ROOT_PASSWORD}
