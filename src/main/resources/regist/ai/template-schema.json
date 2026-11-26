@@ -1,0 +1,593 @@
+{
+  "required": [
+    "recipients",
+    "fee_policy",
+    "confirm_rule",
+    "settlement_cycle",
+    "refund_policy",
+    "custom_fields",
+    "law_refs"
+  ],
+  "properties": {
+    "recipients": {
+      "type": "object",
+      "properties": {
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "selected": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "basis": {
+          "type": "object",
+          "properties": {
+            "origin": {
+              "type": "string",
+              "enum": [
+                "LAW_REQUIREMENT",
+                "DISPUTE_STANDARD",
+                "AI_RECOMMENDATION",
+                "UNVERIFIED"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "law_ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "uniqueItems": true
+            },
+            "needs_review": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "origin",
+            "reason",
+            "law_ids",
+            "needs_review"
+          ],
+          "additionalProperties": false
+        },
+        "option_details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "label": {
+                "type": "string"
+              },
+              "execution_owner_type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "MERCHANT",
+                  "PLATFORM",
+                  null
+                ]
+              }
+            },
+            "required": [
+              "code",
+              "label",
+              "execution_owner_type"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "options",
+        "selected",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "fee_policy": {
+      "type": "object",
+      "properties": {
+        "rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "basis": {
+          "type": "object",
+          "properties": {
+            "origin": {
+              "type": "string",
+              "enum": [
+                "LAW_REQUIREMENT",
+                "DISPUTE_STANDARD",
+                "AI_RECOMMENDATION",
+                "UNVERIFIED"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "law_ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "uniqueItems": true
+            },
+            "needs_review": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "origin",
+            "reason",
+            "law_ids",
+            "needs_review"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "rate",
+        "min",
+        "max",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "confirm_rule": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": [
+            "PLATFORM",
+            "PG"
+          ]
+        },
+        "event": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "delay_days": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "basis": {
+          "type": "object",
+          "properties": {
+            "origin": {
+              "type": "string",
+              "enum": [
+                "LAW_REQUIREMENT",
+                "DISPUTE_STANDARD",
+                "AI_RECOMMENDATION",
+                "UNVERIFIED"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "law_ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "uniqueItems": true
+            },
+            "needs_review": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "origin",
+            "reason",
+            "law_ids",
+            "needs_review"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "source",
+        "event",
+        "delay_days",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "settlement_cycle": {
+      "type": "object",
+      "properties": {
+        "payout_days": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "day_type": {
+          "type": "string",
+          "enum": [
+            "BUSINESS_DAY",
+            "CALENDAR_DAY"
+          ]
+        },
+        "basis": {
+          "type": "object",
+          "properties": {
+            "origin": {
+              "type": "string",
+              "enum": [
+                "LAW_REQUIREMENT",
+                "DISPUTE_STANDARD",
+                "AI_RECOMMENDATION",
+                "UNVERIFIED"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "law_ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "uniqueItems": true
+            },
+            "needs_review": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "origin",
+            "reason",
+            "law_ids",
+            "needs_review"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "payout_days",
+        "day_type",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "refund_policy": {
+      "type": "object",
+      "properties": {
+        "refund_deadline_days": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "day_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "BUSINESS_DAY",
+            "CALENDAR_DAY",
+            null
+          ]
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "group_key": {
+                "type": "string"
+              },
+              "group_name": {
+                "type": "string"
+              },
+              "conditions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "rule_id": {
+                      "type": "string",
+                      "maxLength": 100
+                    },
+                    "condition": {
+                      "type": "string"
+                    },
+                    "responsible_party": {
+                      "type": "string",
+                      "enum": [
+                        "CONSUMER",
+                        "BUSINESS",
+                        "OTHER"
+                      ]
+                    },
+                    "legal_standard": {
+                      "type": "string"
+                    },
+                    "basis": {
+                      "type": "object",
+                      "properties": {
+                        "origin": {
+                          "type": "string",
+                          "enum": [
+                            "LAW_REQUIREMENT",
+                            "DISPUTE_STANDARD",
+                            "AI_RECOMMENDATION",
+                            "UNVERIFIED"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "law_ids": {
+                          "type": "array",
+                          "items": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "uniqueItems": true
+                        },
+                        "needs_review": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "origin",
+                        "reason",
+                        "law_ids",
+                        "needs_review"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "exceptions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "rule_id",
+                    "condition",
+                    "responsible_party",
+                    "legal_standard",
+                    "basis",
+                    "exceptions"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "group_key",
+              "group_name",
+              "conditions"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "basis": {
+          "type": "object",
+          "properties": {
+            "origin": {
+              "type": "string",
+              "enum": [
+                "LAW_REQUIREMENT",
+                "DISPUTE_STANDARD",
+                "AI_RECOMMENDATION",
+                "UNVERIFIED"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "law_ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "uniqueItems": true
+            },
+            "needs_review": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "origin",
+            "reason",
+            "law_ids",
+            "needs_review"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "refund_deadline_days",
+        "day_type",
+        "groups",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "custom_fields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "object",
+              "null"
+            ],
+            "properties": {
+              "end": {
+                "type": "string"
+              },
+              "start": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "additionalProperties": false
+          },
+          "basis": {
+            "type": "object",
+            "properties": {
+              "origin": {
+                "type": "string",
+                "enum": [
+                  "LAW_REQUIREMENT",
+                  "DISPUTE_STANDARD",
+                  "AI_RECOMMENDATION",
+                  "UNVERIFIED"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "law_ids": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "uniqueItems": true
+              },
+              "needs_review": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "origin",
+              "reason",
+              "law_ids",
+              "needs_review"
+            ],
+            "additionalProperties": false
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "format": {
+            "enum": [
+              "text",
+              "number",
+              "boolean",
+              "date",
+              "date_range",
+              "select"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "format",
+          "required",
+          "value",
+          "basis"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "law_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "law_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "provision": {
+            "type": "string"
+          },
+          "version_label": {
+            "type": "string"
+          },
+          "field_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "law_id",
+          "provision",
+          "version_label"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false
+}
