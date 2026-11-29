@@ -1,7 +1,7 @@
 /**
  * 담당자: kimsua
- * 날짜: 2026-11-26
- * 기능: 등록 기능의 GeminiLiveTest 시나리오를 검증합니다.
+ * 날짜: 2026-11-29
+ * 기능: 실제 Gemini 연결과 계약 근거가 없는 초안의 미확정 응답을 DB 저장 없이 검증합니다.
  */
 package com.woori.wooriduri.regist.ai;
 
@@ -31,7 +31,12 @@ class GeminiLiveTest {
         var result=mapper.readTree(client.generate("API transport smoke test only. No legal or template generation. Return {\"ok\":true} using the provided schema.",schema));
         assertTrue(result.path("ok").asBoolean());
     }
-    @Test void acceptsCompleteTemplateSchemaWithoutSaving() throws Exception {
+    /**
+     * 담당자: kimsua
+     * 날짜: 2026-11-29
+     * 기능: 가상 참고 자료만 제공했을 때 Gemini가 수수료와 지급일 등을 창작하지 않는지 검증합니다.
+     */
+    @Test void returnsPendingTemplateWithoutContractFactsOrSaving() throws Exception {
         Properties env = new Properties();
         if (Files.exists(Path.of(".env"))) try (var reader=Files.newBufferedReader(Path.of(".env"))) { env.load(reader); }
         var properties=new GeminiProperties();
@@ -43,11 +48,16 @@ class GeminiLiveTest {
         var prompts=new com.woori.wooriduri.regist.service.PromptBuilder(mapper,properties);
         var input=(tools.jackson.databind.node.ObjectNode)mapper.readTree(
                 prompts.build(AiFixtures.industry(),java.util.List.of(AiFixtures.law())));
-        input.set("synthetic_protocol_reference_json",AiFixtures.json());
         var json=client.generate(input.toString(),new TemplateSchema(mapper)
                 .forEvents(prompts.allowedEvents("ACCOMMODATION")));
         var validated=new com.woori.wooriduri.regist.service.AiResponseValidator(new TemplateSchema(mapper),properties)
                 .validate(json,java.util.List.of(AiFixtures.law()),"ACCOMMODATION");
-        assertFalse(validated.law_refs().isEmpty());
+        assertTrue(validated.recipients().get("selected").isEmpty());
+        assertTrue(validated.fee_policy().get("rate").isNull());
+        assertTrue(validated.confirm_rule().get("event").isNull());
+        assertTrue(validated.settlement_cycle().get("payout_days").isNull());
+        assertTrue(validated.refund_policy().get("refund_deadline_days").isNull());
+        assertTrue(validated.refund_policy().get("groups").isEmpty());
+        assertTrue(validated.law_refs().isEmpty());
     }
 }

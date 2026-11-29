@@ -1,7 +1,7 @@
 /**
  * 담당자: kimsua
- * 날짜: 2026-11-26
- * 기능: AI 등록 템플릿의 구조와 업무 규칙 및 법령 참조를 검증합니다.
+ * 날짜: 2026-11-29
+ * 기능: AI 초안의 확정 근거와 미확정 사유 및 JSON 구조를 검증합니다.
  */
 package com.woori.wooriduri.regist.service;
 
@@ -34,8 +34,8 @@ public class AiResponseValidator {
     }
     /**
      * 담당자: kimsua
-     * 날짜: 2026-11-26
-     * 기능: AI 응답의 JSON 구조와 정산 규칙 및 법령 참조를 검증합니다.
+     * 날짜: 2026-11-29
+     * 기능: 미확정 초안을 허용하고 근거 없는 정산값과 잘못된 법령 참조를 차단합니다.
      */
     public AiTemplateResponse validate(String json, List<Law> laws, String industryCode) {
         try {
@@ -46,10 +46,11 @@ public class AiResponseValidator {
             Map<Long, Set<String>> used = new LinkedHashMap<>();
             bases(root, "", allowed, used);
             var recipients = root.get("recipients");
-            check(!recipients.get("options").isEmpty() && !recipients.get("selected").isEmpty());
             Set<String> options = strings(recipients.get("options"));
             check(Set.of("MERCHANT", "PLATFORM").containsAll(options));
             check(options.containsAll(strings(recipients.get("selected"))));
+            if (recipients.get("selected").isEmpty()) pending(recipients);
+            else legalValue(recipients);
             if (recipients.has("option_details")) {
                 Set<String> detailed = new HashSet<>();
                 for (var detail : recipients.get("option_details")) {
@@ -64,25 +65,45 @@ public class AiResponseValidator {
                 check(fee.get("rate").isNull() && fee.get("min").isNull() && fee.get("max").isNull());
                 pending(fee);
             } else {
+                legalValue(fee);
                 check(fee.get("min").decimalValue().compareTo(fee.get("rate").decimalValue()) <= 0);
                 check(fee.get("rate").decimalValue().compareTo(fee.get("max").decimalValue()) <= 0);
             }
             var confirm = root.get("confirm_rule");
-            String event = confirm.get("event").asText();
-            if ("PG".equals(confirm.get("source").asText())) check("PAYMENT_APPROVED".equals(event));
-            else check(properties.getPlatformEvents().getOrDefault(industryCode, List.of()).contains(event));
-            days(confirm.get("delay_days"));
-            days(root.get("settlement_cycle").get("payout_days"));
+            boolean pendingConfirm = confirm.get("source").isNull() || confirm.get("event").isNull()
+                    || confirm.get("delay_days").isNull();
+            if (pendingConfirm) {
+                check(confirm.get("source").isNull() && confirm.get("event").isNull()
+                        && confirm.get("delay_days").isNull());
+                pending(confirm);
+            } else {
+                legalValue(confirm);
+                String event = confirm.get("event").asText();
+                if ("PG".equals(confirm.get("source").asText())) check("PAYMENT_APPROVED".equals(event));
+                else check(properties.getPlatformEvents().getOrDefault(industryCode, List.of()).contains(event));
+                days(confirm.get("delay_days"));
+            }
+            var cycle = root.get("settlement_cycle");
+            check(cycle.get("payout_days").isNull() == cycle.get("day_type").isNull());
+            if (cycle.get("payout_days").isNull()) pending(cycle);
+            else {
+                legalValue(cycle);
+                days(cycle.get("payout_days"));
+            }
             var refund = root.get("refund_policy");
             check(refund.get("refund_deadline_days").isNull() == refund.get("day_type").isNull());
             if (refund.get("refund_deadline_days").isNull()) pending(refund);
-            else days(refund.get("refund_deadline_days"));
-            check(!refund.get("groups").isEmpty());
+            else {
+                legalValue(refund);
+                days(refund.get("refund_deadline_days"));
+            }
+            if (refund.get("groups").isEmpty()) pending(refund);
             Set<String> groupKeys = new HashSet<>(), ruleIds = new HashSet<>();
             for (var group : refund.get("groups")) {
                 check(groupKeys.add(group.get("group_key").asText()));
                 check(!group.get("conditions").isEmpty());
                 for (var rule : group.get("conditions")) {
+                    legalValue(rule);
                     check(ruleIds.add(rule.get("rule_id").asText()));
                     // All refund conditions, including partial refund standards, require review.
                     check(rule.get("basis").get("needs_review").asBoolean());
@@ -108,8 +129,7 @@ public class AiResponseValidator {
                 used.get(id).forEach(paths::add);
                 canonical.add(actual);
             }
-            check(!referenced.isEmpty() && referenced.equals(used.keySet()));
-            check(referenced.stream().anyMatch(id -> industryCode.equals(allowed.get(id).getCategory())));
+            check(referenced.equals(used.keySet()));
             return new AiTemplateResponse(root.get("recipients"), fee, confirm, root.get("settlement_cycle"),
                     refund, root.get("custom_fields"), canonical);
         } catch (GenerationException e) { throw e;
@@ -174,12 +194,26 @@ public class AiResponseValidator {
     }
     /**
      * 담당자: kimsua
-     * 날짜: 2026-11-26
-     * 기능: 미확정 항목에 검토 필요 표시가 있는지 확인합니다.
+     * 날짜: 2026-11-29
+     * 기능: 미확정 항목의 확인 사유와 검토 표시 및 법령 미참조 상태를 검사합니다.
      */
     private void pending(JsonNode node) {
         check(node.get("basis").get("needs_review").asBoolean());
-        check(Set.of("UNVERIFIED", "AI_RECOMMENDATION").contains(node.get("basis").get("origin").asText()));
+        var basis = node.get("basis");
+        check("UNVERIFIED".equals(basis.get("origin").asText()));
+        check(basis.get("law_ids").isEmpty());
+        String reason = basis.get("reason").asText();
+        check(reason.contains("계약 정보 필요") || reason.contains("법령 근거 확인 필요"));
+    }
+    /**
+     * 담당자: kimsua
+     * 날짜: 2026-11-29
+     * 기능: 확정된 정산값에 법령 또는 분쟁기준의 참조 근거가 있는지 검사합니다.
+     */
+    private void legalValue(JsonNode node) {
+        var basis = node.get("basis");
+        check(Set.of("LAW_REQUIREMENT", "DISPUTE_STANDARD").contains(basis.get("origin").asText()));
+        check(!basis.get("law_ids").isEmpty());
     }
     private void days(JsonNode node) { check(node.isIntegralNumber() && node.canConvertToInt()
             && node.intValue() >= 0 && node.intValue() <= properties.getMaxDays()); }

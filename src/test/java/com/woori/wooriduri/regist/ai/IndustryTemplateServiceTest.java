@@ -1,7 +1,7 @@
 /**
  * 담당자: kimsua
- * 날짜: 2026-11-26
- * 기능: 등록 기능의 IndustryTemplateServiceTest 시나리오를 검증합니다.
+ * 날짜: 2026-11-29
+ * 기능: 검증된 AI 응답과 계약 정보가 필요한 초안의 저장 및 실패 차단을 검증합니다.
  */
 package com.woori.wooriduri.regist.ai;
 
@@ -45,6 +45,32 @@ class IndustryTemplateServiceTest {
     @Test void failureNeverSaves() {
         when(gemini.generate(anyString(),any())).thenThrow(new GenerationException("UPSTREAM",HttpStatus.BAD_GATEWAY,"failed"));
         assertThrows(GenerationException.class,()->service.generate("숙박")); verifyNoInteractions(writer);
+    }
+
+    /**
+     * 담당자: kimsua
+     * 날짜: 2026-11-29
+     * 기능: 계약 정보가 필요한 값은 JSON 내부 null을 유지하여 승인되지 않은 초안으로 저장합니다.
+     */
+    @Test void savesPendingValuesAsJsonInsideNonNullColumns() {
+        when(gemini.generate(anyString(), any())).thenReturn(AiFixtures.pendingJson().toString());
+        when(writer.save(any())).thenAnswer(inv -> {
+            IndustryTemplate entity = inv.getArgument(0);
+            var mapper = new ObjectMapper();
+            assertEquals("DRAFT", entity.getStatus());
+            assertNull(entity.getApprovedBy());
+            assertNull(entity.getApprovedAt());
+            assertTrue(mapper.readTree(entity.getConfirmRule()).get("event").isNull());
+            assertTrue(mapper.readTree(entity.getSettlementCycle()).get("payout_days").isNull());
+            assertEquals("계약 정보 필요", mapper.readTree(entity.getFeePolicy()).get("basis").get("reason").asText());
+            assertTrue(mapper.readTree(entity.getLawRefs()).isEmpty());
+            entity.setTemplateId(101L);
+            return entity;
+        });
+        var result = service.generate("숙박");
+        assertEquals("DRAFT", result.get("status"));
+        assertEquals(true, result.get("needs_review"));
+        verify(writer).save(any());
     }
     @Test void invalidJsonNeverSaves() {
         when(gemini.generate(anyString(),any())).thenReturn("{}");

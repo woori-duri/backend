@@ -180,18 +180,28 @@
       "type": "object",
       "properties": {
         "source": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "enum": [
             "PLATFORM",
-            "PG"
+            "PG",
+            null
           ]
         },
         "event": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 32
         },
         "delay_days": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 0
         },
         "basis": {
@@ -242,14 +252,21 @@
       "type": "object",
       "properties": {
         "payout_days": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 0
         },
         "day_type": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "enum": [
             "BUSINESS_DAY",
-            "CALENDAR_DAY"
+            "CALENDAR_DAY",
+            null
           ]
         },
         "basis": {

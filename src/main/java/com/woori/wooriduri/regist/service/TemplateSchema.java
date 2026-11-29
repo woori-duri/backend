@@ -1,7 +1,7 @@
 /**
  * 담당자: kimsua
- * 날짜: 2026-11-26
- * 기능: 등록 기능의 JSON 스키마를 읽고 업종별 허용 이벤트를 반영합니다.
+ * 날짜: 2026-11-29
+ * 기능: 업종 초안의 JSON 스키마에 허용 이벤트와 미확정 이벤트를 반영합니다.
  */
 package com.woori.wooriduri.regist.service;
 
@@ -30,8 +30,8 @@ public class TemplateSchema {
     public JsonNode get() { return schema.deepCopy(); }
     /**
      * 담당자: kimsua
-     * 날짜: 2026-11-26
-     * 기능: 업종별 플랫폼 이벤트와 PG 결제 이벤트를 응답 스키마에 반영합니다.
+     * 날짜: 2026-11-29
+     * 기능: 업종별 플랫폼 이벤트와 PG 이벤트 및 미확정 null을 응답 스키마에 반영합니다.
      */
     public JsonNode forEvents(List<String> platformEvents) {
         var result = get();
@@ -40,6 +40,7 @@ public class TemplateSchema {
         allowed.add("PAYMENT_APPROVED");
         var values = event.putArray("enum");
         allowed.forEach(values::add);
+        values.addNull();
         return result;
     }
 }
