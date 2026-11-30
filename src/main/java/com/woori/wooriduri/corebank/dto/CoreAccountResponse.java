@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-26
- * 기능: 계좌 조회 API의 응답 값을 전달합니다.
+ * 날짜: 2026-11-30
+ * 기능: 마스킹된 계좌번호와 계좌 상세 조회 결과를 전달합니다.
  */
 package com.woori.wooriduri.corebank.dto;
 
@@ -17,7 +17,7 @@ public record CoreAccountResponse(
     @JsonProperty("owner_type") String ownerType,
     // 계좌 소유자를 업무 데이터와 연결하는 참조값이다. 해석할 때 owner_type도 함께 봐야 한다.
     @JsonProperty("owner_ref") String ownerRef,
-    // 프로젝트에서 사용하는 모의 계좌번호다.
+    // 응답 형식을 유지하기 위한 표시값이다. 계좌번호 전체가 가려진 문자열을 담는다.
     @JsonProperty("account_number") String accountNumber,
     // 현재 총 잔액이다. 문자열 타입이지만 내용은 원화 정수 금액이다.
     String balance,

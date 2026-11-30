@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-26
- * 기능: 은행 DB에서 계좌 상세와 잔액을 조회합니다.
+ * 날짜: 2026-11-30
+ * 기능: 은행 DB에서 계좌 상세와 잔액을 조회하고 응답의 계좌번호를 가립니다.
  */
 package com.woori.wooriduri.corebank.repository;
 
@@ -17,6 +17,9 @@ import com.woori.wooriduri.corebank.dto.CoreAccountResponse;
 // Spring이 DB 접근 객체로 등록한다. SQL 실행 책임은 이 클래스에 모은다.
 @Repository
 public class CoreAccountQueryRepository {
+    // 계좌는 응답의 account_id로 구분하므로 일반 조회에는 번호의 일부분도 보내지 않는다.
+    private static final String MASKED_ACCOUNT_NUMBER = "********";
+
     // JdbcTemplate은 연결 획득, SQL 실행, 결과 읽기, 자원 정리를 도와주는 Spring 도구다.
     private final JdbcTemplate bankJdbcTemplate;
 
@@ -28,8 +31,8 @@ public class CoreAccountQueryRepository {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-11-26
-     * 기능: 내부 계좌 ID로 계정계 스키마의 계좌를 한 건 조회합니다.
+     * 날짜: 2026-11-30
+     * 기능: 내부 계좌 ID로 계좌를 찾아 번호 전체를 가린 응답을 만듭니다.
      */
     // Optional<CoreAccountResponse>: 계좌가 있으면 응답 객체를 담고, 없으면 비어 있는 결과를 반환한다.
     public Optional<CoreAccountResponse> findById(long accountId) {
@@ -42,7 +45,7 @@ public class CoreAccountQueryRepository {
         // (rs, rowNum) -> 는 조회된 각 행을 응답 객체로 바꾸는 함수다.
         // rs는 현재 행의 값, rowNum은 결과 목록에서의 행 번호다(계좌 ID가 아니다).
         var rows = bankJdbcTemplate.query("""
-            SELECT account_id, owner_type, owner_ref, account_number,
+            SELECT account_id, owner_type, owner_ref,
                    balance, held_balance, status, updated_at, holder_name
             FROM bank_core_db.core_account
             WHERE account_id = ?
@@ -50,7 +53,8 @@ public class CoreAccountQueryRepository {
                 // DB의 정수 ID를 문자열로 변환한다. 큰 ID도 프론트에서 정밀도를 잃지 않게 한다.
                 Long.toString(rs.getLong("account_id")),
                 rs.getString("owner_type"), rs.getString("owner_ref"),
-                rs.getString("account_number"),
+                // 암호문과 평문 모두 읽지 않아 조회 경로에 복호화 키가 필요 없다.
+                MASKED_ACCOUNT_NUMBER,
                 // DECIMAL은 BigDecimal로 정확히 읽고 지수 표기가 없는 문자열로 반환한다.
                 // double로 변환하지 않으므로 큰 원화 금액도 소수점 오차 없이 전달한다.
                 rs.getBigDecimal("balance").toPlainString(),

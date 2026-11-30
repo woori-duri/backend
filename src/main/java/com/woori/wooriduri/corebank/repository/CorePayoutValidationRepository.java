@@ -1,6 +1,6 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-29
+ * 날짜: 2026-11-30
  * 기능: 은행 DB에 저장된 지급 지시와 지급 직전에 확인할 근거를 읽습니다.
  */
 package com.woori.wooriduri.corebank.repository;
@@ -68,7 +68,8 @@ public class CorePayoutValidationRepository {
                        AND CASE i.recipient_type
                            WHEN 'MERCHANT' THEN m.settlement_account_id = sa.account_id
                                AND m.status = 'ACTIVE' AND m.platform_id = platform.platform_id
-                               AND m.external_merchant_id = o.merchant_id AND sa.merchant_id = m.merchant_id
+                               -- 대외계 주문의 merchant_id에는 플랫폼 원천의 merchant_code가 저장된다.
+                               AND m.merchant_code = o.merchant_id AND sa.merchant_id = m.merchant_id
                            ELSE platform.settlement_account_id = sa.account_id AND sa.platform_id = platform.platform_id
                        END AND platform.status = 'ACTIVE' AND platform.platform_code = o.platform_id AS recipient_valid,
                    d.deposit_status = 'SUCCEEDED' AND d.reconciliation_status = 'MATCHED'

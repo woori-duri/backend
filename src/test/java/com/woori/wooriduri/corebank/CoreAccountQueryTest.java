@@ -1,6 +1,6 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-26
+ * 날짜: 2026-11-30
  * 기능: 실제 MySQL 계좌 조회의 명세·권한·오류 처리와 데이터 변경 방지를 검증합니다.
  */
 package com.woori.wooriduri.corebank;
@@ -71,8 +71,8 @@ class CoreAccountQueryTest {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-11-26
-     * 기능: 실제 DB 조회값의 문자열 금액·UTC 시간과 조회 전후 잔액 불변을 검증합니다.
+     * 날짜: 2026-11-30
+     * 기능: 계좌번호 마스킹, 문자열 금액, UTC 시간, 잔액 불변을 검증합니다.
      */
     @Test
     void returnsContractWithoutChangingBalance() throws Exception {
@@ -87,7 +87,7 @@ class CoreAccountQueryTest {
             .andExpect(jsonPath("$.owner_type").value("FUND"))
             .andExpect(jsonPath("$.owner_ref").value("TEST"))
             .andExpect(jsonPath("$.status").value("ACTIVE"))
-            .andExpect(jsonPath("$.account_number").isString())
+            .andExpect(jsonPath("$.account_number").value("********"))
             .andExpect(jsonPath("$.length()").value(9));
         assertEquals("9007199254740993123", jdbc.queryForObject(
             "SELECT balance FROM bank_core_db.core_account WHERE account_id = ?", String.class, accountId));
