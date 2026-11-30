@@ -1,3 +1,8 @@
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-11-30
+ * 기능: 플랫폼 주문과 PG 결제의 버전을 확인해 은행 대외계에 저장합니다.
+ */
 package com.woori.wooriduri.external.service;
 
 import java.nio.charset.StandardCharsets;
@@ -143,7 +148,7 @@ public class ExternalTradeImportService {
             + "ON DUPLICATE KEY UPDATE " + String.join(", ", updates), values);
     }
 
-    private static String sha256(String value) {
+    static String sha256(String value) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(value.getBytes(StandardCharsets.UTF_8)));

@@ -62,6 +62,7 @@ class CorePayoutValidationTest {
     @Autowired CorePayoutReservationService reservation;
     @Autowired CoreTransferService transfer;
     @Autowired CoreRefundService refund;
+    @Autowired com.woori.wooriduri.corebank.repository.CorePayoutReservationRepository externalRefundLocks;
     @Autowired com.woori.wooriduri.corebank.service.CoreLedgerService ledger;
     @MockitoSpyBean CoreRefundRepository refundRepository;
     @MockitoSpyBean CoreTransferRepository transferRepository;
@@ -1439,6 +1440,179 @@ class CorePayoutValidationTest {
             FROM bank_core_db.core_ledger_entry WHERE deposit_id = ? ORDER BY entry_id
             """, String.class, f.deposit()));
         assertBlocked("DEPOSIT_NOT_MATCHED", f);
+    }
+
+    /** 플랫폼 몫 지급 후 취소 거절과 은행 반환 이후 PG 완료 반영을 MySQL에서 검증한다. */
+    @Test
+    void separatesExternalCancellationBankReturnAndCustomerRefund() throws Exception {
+        Fixture paid = prepare();
+        makeReady(paid);
+        transfer.execute("test-settlement", "external-paid-" + paid.payout(), Long.toString(paid.payout()));
+        var paidFields = externalRefundFields(paid);
+        var paidImporter = externalRefundImporter(paidFields, null);
+        paidImporter.collectRequests();
+        assertEquals("REJECTED:REFUND_ALREADY_PAID", jdbc.queryForObject("""
+            SELECT CONCAT(status, ':', reason) FROM bank_settlement_db.settlement_refund
+            WHERE payment_record_id = ?
+            """, String.class, paid.payment()));
+        assertCompletedTransfer(paid);
+
+        Fixture waiting = prepare();
+        makeReady(waiting);
+        String testPg = "TEST-REFUND-" + UUID.randomUUID();
+        jdbc.update("UPDATE bank_core_db.core_deposit SET pg_id = ? WHERE deposit_id = ?", testPg, waiting.deposit());
+        jdbc.update("UPDATE bank_interface_db.interface_pg_batch SET pg_id = ? WHERE batch_record_id = ?", testPg, waiting.batch());
+        jdbc.update("UPDATE bank_interface_db.interface_pg_payment SET pg_id = ? WHERE payment_record_id = ?", testPg, waiting.payment());
+        jdbc.update("UPDATE bank_interface_db.interface_platform_order SET pg_id = ? WHERE order_record_id = ?", testPg, waiting.order());
+        var fields = externalRefundFields(waiting);
+        var importer = externalRefundImporter(fields, fields, false, testPg);
+        importer.collectRequests();
+        importer.collectRequests();
+        long refundId = jdbc.queryForObject("""
+            SELECT refund_id FROM bank_settlement_db.settlement_refund
+            WHERE payment_record_id = ? AND status = 'REQUESTED'
+            """, Long.class, waiting.payment());
+        // 은행 반환보다 먼저 온 PG 성공 결과는 보관하되 완료 처리하지 않는다.
+        importer.collectResults();
+        assertEquals("REQUESTED", externalRefundStatus(refundId));
+
+        // 정산계 승인과 PG 반환 계좌 설정은 팀 연동 전이므로 테스트에서 준비한다.
+        long account = addAccount("SIM-" + UUID.randomUUID(), "PG_RETURN", 0);
+        jdbc.update("UPDATE bank_core_db.core_account SET owner_ref = ? WHERE account_id = ?", testPg, account);
+        jdbc.update("UPDATE bank_settlement_db.settlement_refund SET status = 'APPROVED' WHERE refund_id = ?", refundId);
+        refund.execute("test-settlement", "external-return-" + refundId, Long.toString(refundId));
+        assertEquals("BANK_RETURNED", externalRefundStatus(refundId));
+        importer.collectResults();
+        importer.collectResults();
+        assertEquals("COMPLETED", externalRefundStatus(refundId));
+        // 고객 환불까지 끝난 뒤에도 은행 반환 회신을 한 번 만들고 재실행 때 보존한다.
+        var replies = new com.woori.wooriduri.external.service.ExternalRefundReplyService(jdbc);
+        replies.enqueue();
+        replies.enqueue();
+        assertEquals(1, jdbc.queryForObject("""
+            SELECT COUNT(*) FROM bank_interface_db.interface_message
+            WHERE direction = 'OUT' AND peer_type = 'PG' AND peer_id = ?
+              AND message_type = 'REFUND_RESULT' AND external_id = ?
+              AND status = 'PENDING' AND payload->>'$.amount' = '50000'
+            """, Integer.class, testPg, refundId + ":BANK_RETURNED"));
+        assertEquals(1, jdbc.queryForObject("""
+            SELECT COUNT(*) FROM bank_interface_db.interface_message
+            WHERE direction = 'OUT' AND peer_type = 'PLATFORM' AND peer_id = ?
+              AND message_type = 'REFUND_HOLD_RESULT'
+              AND payload->>'$.reason' = 'REFUND_ALREADY_PAID'
+            """, Integer.class, paidFields));
+        assertEquals(2, jdbc.queryForObject("""
+            SELECT COUNT(*) FROM bank_core_db.core_ledger_entry WHERE refund_id = ?
+            """, Integer.class, refundId));
+    }
+
+    /** PG 미송금 확정과 정산계 승인이 있어야 반환 원장 없이 환불을 완료한다. */
+    @Test
+    void completesUnremittedRefundOnlyWithExclusionAndApproval() throws Exception {
+        Fixture f = prepare();
+        // 기존 지급 테스트용 결제에서 입금 귀속을 떼어 미송금 결제를 준비한다.
+        jdbc.update("""
+            UPDATE bank_interface_db.interface_pg_payment SET deposit_id = NULL, allocated_amount = NULL
+            WHERE payment_record_id = ?
+            """, f.payment());
+        jdbc.update("DELETE FROM bank_settlement_db.pg_settlement_reconciliations WHERE batch_item_id = ?", f.batchItem());
+        jdbc.update("DELETE FROM bank_interface_db.interface_pg_batch_item WHERE batch_item_id = ?", f.batchItem());
+        String order = externalRefundFields(f);
+        var importer = externalRefundImporter(order, order, true, "TEST-PG");
+        importer.collectRequests();
+        long id = jdbc.queryForObject("""
+            SELECT refund_id FROM bank_settlement_db.settlement_refund WHERE payment_record_id = ?
+            """, Long.class, f.payment());
+        importer.collectResults();
+        assertEquals("REQUESTED", externalRefundStatus(id));
+        jdbc.update("UPDATE bank_settlement_db.settlement_refund SET status = 'APPROVED' WHERE refund_id = ?", id);
+        importer.collectResults();
+        importer.collectResults();
+        assertEquals("COMPLETED", externalRefundStatus(id));
+        new com.woori.wooriduri.external.service.ExternalRefundReplyService(jdbc).enqueue();
+        assertEquals(0, jdbc.queryForObject("""
+            SELECT COUNT(*) FROM bank_interface_db.interface_message
+            WHERE direction = 'OUT' AND peer_type = 'PG' AND external_id = ?
+            """, Integer.class, id + ":BANK_RETURNED"));
+        assertEquals(0, jdbc.queryForObject("""
+            SELECT COUNT(*) FROM bank_core_db.core_ledger_entry WHERE refund_id = ?
+            """, Integer.class, id));
+    }
+
+    private String externalRefundStatus(long id) {
+        return jdbc.queryForObject("SELECT status FROM bank_settlement_db.settlement_refund WHERE refund_id = ?",
+            String.class, id);
+    }
+
+    private String externalRefundFields(Fixture fixture) {
+        return jdbc.queryForObject("""
+            SELECT order_id FROM bank_interface_db.interface_platform_order WHERE order_record_id = ?
+            """, String.class, fixture.order());
+    }
+
+    private com.woori.wooriduri.external.service.ExternalRefundImportService externalRefundImporter(
+            String order, String resultOrder) throws Exception {
+        return externalRefundImporter(order, resultOrder, false, "TEST-PG");
+    }
+
+    private com.woori.wooriduri.external.service.ExternalRefundImportService externalRefundImporter(
+            String order, String resultOrder, boolean exclusion, String pgId) throws Exception {
+        var platformSource = org.mockito.Mockito.mock(JdbcTemplate.class);
+        var pgSource = org.mockito.Mockito.mock(JdbcTemplate.class);
+        var platformRow = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        org.mockito.Mockito.when(platformRow.getLong(1)).thenReturn(1L);
+        for (int column : new int[]{2, 3, 5, 6}) {
+            org.mockito.Mockito.when(platformRow.getString(column)).thenReturn(order);
+        }
+        org.mockito.Mockito.when(platformRow.getString(4)).thenReturn(pgId);
+        org.mockito.Mockito.when(platformRow.getBigDecimal(8)).thenReturn(new java.math.BigDecimal("50000"));
+        // 원천 DB는 행 매핑으로 재현하고 실제 은행 DB에서 상태·원장을 검사한다.
+        stubExternalRow(platformSource, platformRow);
+        if (resultOrder != null) {
+            var pgRow = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+            org.mockito.Mockito.when(pgRow.getLong(1)).thenReturn(1L);
+            org.mockito.Mockito.when(pgRow.getString(2)).thenReturn(order);
+            org.mockito.Mockito.when(pgRow.getString(3)).thenReturn("""
+                {"pg_id":"%s","platform_code":"%s","payment_id":"%s","order_id":"%s",
+                 "currency":"KRW","amount":"50000","status":"SUCCEEDED"}
+                """.formatted(pgId, order, order, order));
+            org.mockito.Mockito.when(pgRow.getString(4)).thenReturn(pgId);
+            org.mockito.Mockito.when(pgRow.getString(5)).thenReturn(order);
+            org.mockito.Mockito.when(pgRow.getString(6)).thenReturn("TEST-MID");
+            org.mockito.Mockito.when(pgRow.getString(7)).thenReturn("REFUND_RESULT");
+            if (exclusion) {
+                var evidence = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+                org.mockito.Mockito.when(evidence.getLong(1)).thenReturn(2L);
+                org.mockito.Mockito.when(evidence.getString(2)).thenReturn(order + "-excluded");
+                String evidencePayload = pgRow.getString(3).replace("SUCCEEDED", "EXCLUDED");
+                org.mockito.Mockito.when(evidence.getString(3)).thenReturn(evidencePayload);
+                for (int column : new int[]{4, 5, 6}) {
+                    String value = pgRow.getString(column);
+                    org.mockito.Mockito.when(evidence.getString(column)).thenReturn(value);
+                }
+                org.mockito.Mockito.when(evidence.getString(7)).thenReturn("REFUND_REMITTANCE_EXCLUDED");
+                // 결과가 확정 전문보다 먼저 도착하는 순서도 재현한다.
+                stubExternalRow(pgSource, pgRow, evidence);
+            } else {
+                stubExternalRow(pgSource, pgRow);
+            }
+        }
+        return new com.woori.wooriduri.external.service.ExternalRefundImportService(
+            platformSource, pgSource, jdbc, jdbc.getDataSource(), externalRefundLocks, refundRepository,
+            new tools.jackson.databind.ObjectMapper());
+    }
+
+    private void stubExternalRow(JdbcTemplate source, java.sql.ResultSet... rows) {
+        org.mockito.Mockito.doAnswer(call -> {
+            org.springframework.jdbc.core.RowMapper<?> mapper = call.getArgument(1);
+            var mapped = new java.util.ArrayList<>();
+            for (var row : rows) {
+                mapped.add(mapper.mapRow(row, mapped.size()));
+            }
+            return mapped;
+        }).when(source).query(org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<Object>>any(),
+            org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyInt());
     }
 
     private int countRefunds(RefundFixture r) {
