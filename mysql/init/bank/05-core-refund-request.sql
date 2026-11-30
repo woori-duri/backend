@@ -1,4 +1,6 @@
--- 담당자: 최종관 / 2026-11-30
+-- 담당자: 최종관
+-- 날짜: 2026-11-30
+-- 기능: 반환 요청 키를 기록해 같은 반환 요청의 반복 반영을 방지합니다.
 -- 반환 거래와 같은 트랜잭션에 요청 키의 원문 대신 해시를 저장한다.
 CREATE TABLE IF NOT EXISTS bank_core_db.core_refund_request (
     actor_hash CHAR(64) NOT NULL,

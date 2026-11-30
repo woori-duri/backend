@@ -1,3 +1,6 @@
+-- 담당자: 최종관
+-- 날짜: 2026-11-30
+-- 기능: 모의 입금에 따른 계좌 잔액과 원장 변화를 조회합니다.
 -- 1. 관찰용 두 계좌의 현재 잔액: 재원 +600만원, 상대계정 -600만원.
 SELECT account_id, holder_name, owner_type, balance, held_balance, updated_at AS updated_at_utc
 FROM bank_core_db.core_account
