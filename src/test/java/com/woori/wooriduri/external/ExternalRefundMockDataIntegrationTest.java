@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-11-30
- * 기능: 최종 목데이터의 취소 주문으로 세 DB의 환불 흐름을 함께 검증합니다.
+ * 기능: 격리된 목데이터로 PG 입금, 계좌 조회, 지급, 환불 연동을 검증합니다.
  */
 package com.woori.wooriduri.external;
 
@@ -35,6 +35,7 @@ class ExternalRefundMockDataIntegrationTest {
     @Autowired ExternalTradeImportService trades;
     @Autowired ExternalRefundImportService refunds;
     @Autowired ExternalRefundReplyService replies;
+    @Autowired com.woori.wooriduri.external.service.MockPgCustomerRefundService mockPg;
     @Autowired ExternalRefundDeliveryService delivery;
     @Autowired PgBatchImportService batches;
     @Autowired PgRemittanceImportService remittances;
@@ -65,7 +66,7 @@ class ExternalRefundMockDataIntegrationTest {
         long paidDeposit = depositAndReconcile(paid);
         changeCancellation(paid, "NONE");
         trades.collect();
-        long payoutId = preparePayout(paid, paidDeposit);
+        long payoutId = preparePayout(paid, paidDeposit, false);
         assertEquals("SUCCEEDED", coreTransfer.execute("integration-settlement",
             "mock-payout-" + payoutId, Long.toString(payoutId)).status());
         changeCancellation(paid, "REQUESTED");
@@ -100,9 +101,20 @@ class ExternalRefundMockDataIntegrationTest {
         assertEquals(1, inbox(platform, "platform_db", paidId + ":REJECTED", "REJECTED"));
         assertEquals(0, inbox(pg, "pg_db", beforeId + ":BANK_RETURNED", "BANK_RETURNED"));
         assertEquals(0, inbox(pg, "pg_db", paidId + ":BANK_RETURNED", "BANK_RETURNED"));
-        event(returned, "REFUND_RESULT", "after-result", outcome(returned, "SUCCEEDED"));
-        refunds.collectResults();
+        // 수동 PG 결과 대신 실제 모의 PG가 반환 회신을 읽도록 한다.
+        assertEquals("BANK_RETURNED", status(returnedId));
+        var runner = new ExternalRefundImportRunner(refunds, replies, delivery, mockPg, true);
+        runner.run(new org.springframework.boot.DefaultApplicationArguments());
+        runner.run(new org.springframework.boot.DefaultApplicationArguments());
         assertEquals("COMPLETED", status(returnedId));
+        assertEquals(1, pg.queryForObject("""
+            SELECT COUNT(*) FROM pg_db.pg_outbox
+            WHERE message_type = 'REFUND_RESULT' AND message_id LIKE 'MOCK-CUSTOMER-REFUND:%'
+              AND payload->>'$.status' = 'SUCCEEDED' AND payload->>'$.payment_id' = ?
+            """, Integer.class, returned.payment()));
+        assertEquals(1, pg.queryForObject("""
+            SELECT COUNT(*) FROM pg_db.pg_outbox WHERE message_id LIKE 'MOCK-CUSTOMER-REFUND:%'
+            """, Integer.class));
 
         assertEquals(0, count("core_refund", beforeId));
         assertEquals(0, count("core_ledger_entry", beforeId));
@@ -126,6 +138,290 @@ class ExternalRefundMockDataIntegrationTest {
             """, BigDecimal.class, returnedDeposit));
         System.out.printf("환불 검증: 입금 전 %s, 입금 후 %s (%s원), 지급 후 거절 %s%n",
             before.order(), returned.order(), returned.amount(), paid.order());
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 암호화 목데이터에서 PG 전문의 계좌 일치, 중복 입금 방지, 잘못된 계좌 거절을 확인합니다.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "WOORIDURI_ENCRYPTED_PG_IMPORT_TEST", matches = "true")
+    void importsPgRemittanceWithEncryptedBankAccounts() {
+        var c = pg.query("""
+            SELECT t.pg_id, t.payment_id, m.platform_code, t.order_ref, m.pg_merchant_id, t.amount_krw
+            FROM pg_db.pg_transaction t JOIN pg_db.pg_merchant m ON m.merchant_key = t.merchant_key
+            WHERE t.status = 'APPROVED' ORDER BY t.transaction_id LIMIT 1
+            """, (rs, i) -> new Case(0, 0, rs.getString(1), rs.getString(2), rs.getString(3),
+                rs.getString(4), rs.getString(5), rs.getBigDecimal(6), 0)).getFirst();
+        String account = pg.queryForObject("""
+            SELECT bank_fund_account_ref FROM pg_db.pg_merchant WHERE pg_id = ? AND pg_merchant_id = ?
+            """, String.class, c.pg(), c.mid());
+
+        // 원천 등록과 전문에 같은 잘못된 번호를 넣는다. 은행 등록 HMAC 대조 단계에서 막혀야 한다.
+        String wrong = "SIM-HMAC-NEGATIVE-TEST";
+        pg.update("""
+            UPDATE pg_db.pg_merchant SET bank_fund_account_ref = ? WHERE pg_id = ? AND pg_merchant_id = ?
+            """, wrong, c.pg(), c.mid());
+        insertAccountLookupEvents(c, wrong, "WRONG");
+        assertEquals(1, batches.collect().rejected());
+        assertEquals(1, remittances.collect().rejected());
+        assertEquals(0L, bank.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_deposit", Long.class));
+
+        // 테스트 전용 잘못된 전문을 지우고 원천 등록을 복구한 다음 정상 전문을 넣는다.
+        pg.update("DELETE FROM pg_db.pg_outbox WHERE message_id IN ('HMAC-BATCH-WRONG', 'HMAC-BANK-WRONG')");
+        pg.update("""
+            UPDATE pg_db.pg_merchant SET bank_fund_account_ref = ? WHERE pg_id = ? AND pg_merchant_id = ?
+            """, account, c.pg(), c.mid());
+        insertAccountLookupEvents(c, account, "VALID");
+        assertEquals(1, batches.collect().applied());
+        assertEquals(1, remittances.collect().accepted());
+        batches.collect();
+        remittances.collect();
+
+        assertEquals(1L, bank.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_deposit", Long.class));
+        assertEquals(c.amount(), bank.queryForObject("""
+            SELECT amount FROM bank_core_db.core_deposit WHERE bank_transaction_ref = 'HMAC-BANK-VALID'
+            """, BigDecimal.class));
+        assertEquals(List.of("DEBIT:" + c.amount(), "CREDIT:" + c.amount()), bank.queryForList("""
+            SELECT CONCAT(l.entry_side, ':', l.amount)
+            FROM bank_core_db.core_ledger_entry l JOIN bank_core_db.core_deposit d ON d.deposit_id = l.deposit_id
+            WHERE d.bank_transaction_ref = 'HMAC-BANK-VALID' ORDER BY l.entry_id
+            """, String.class));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 암호화 목데이터로 실제 계좌 상세 응답에 전체 마스킹이 적용되는지 확인합니다.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "WOORIDURI_ENCRYPTED_PG_IMPORT_TEST", matches = "true")
+    void hidesEncryptedAccountNumberInAccountQuery(
+            @Autowired com.woori.wooriduri.corebank.service.CoreAccountQueryService accountQuery) throws Exception {
+        var account = bank.queryForMap("""
+            SELECT account_id, balance FROM bank_core_db.core_account
+            WHERE OCTET_LENGTH(account_number) > 28 AND OCTET_LENGTH(account_number_hmac) = 32
+            ORDER BY account_id LIMIT 1
+            """);
+        String accountId = account.get("account_id").toString();
+        // 로그인 외부 연동 없이 컨트롤러에 권한이 있는 호출을 전달하고 실제 MySQL을 조회한다.
+        var controller = new com.woori.wooriduri.corebank.controller.CoreAccountQueryController(accountQuery);
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+        var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+            .get("/api/core/accounts/{id}", accountId).with(http -> {
+                http.setUserPrincipal(() -> "integration-operator");
+                http.addUserRole("BANK_OPERATOR");
+                return http;
+            });
+        var response = mvc.perform(request).andReturn().getResponse();
+        assertEquals(200, response.getStatus());
+        var body = json.readTree(response.getContentAsString());
+        assertEquals(accountId, body.path("account_id").asText());
+        assertEquals("********", body.path("account_number").asText());
+        assertEquals(((BigDecimal) account.get("balance")).toPlainString(), body.path("balance").asText());
+    }
+
+    private void insertAccountLookupEvents(Case c, String account, String suffix) {
+        String batch = "HMAC-BATCH-" + suffix;
+        String ref = "HMAC-BANK-" + suffix;
+        event(c, "PG_DEPOSIT", batch, Map.of("pg_id", c.pg(), "batch_id", batch, "platform_code", c.platform(),
+            "mid", c.mid(), "account_ref", account, "currency", "KRW", "declared_count", 1,
+            "declared_amount", c.amount().toPlainString(), "items", List.of(Map.of("payment_id", c.payment(),
+                "statement_amount", c.amount().toPlainString(), "statement_fee", "0"))));
+        event(c, "PG_REMITTANCE_COMPLETED", ref, Map.of("pg_id", c.pg(), "batch_id", batch,
+            "bank_transaction_ref", ref, "account_ref", account, "amount", c.amount().toPlainString(),
+            "currency", "KRW"));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 암호화된 계좌로 입점사·플랫폼 분할 지급, 잔액과 중복 방지를 검증합니다.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "WOORIDURI_ENCRYPTED_PG_IMPORT_TEST", matches = "true")
+    void settlesPaymentWithEncryptedBankAccounts() {
+        var collected = trades.collect();
+        org.junit.jupiter.api.Assertions.assertTrue(collected.orders() > 0);
+        assertEquals(1000, collected.payments());
+        var c = findPayableEncryptedCase("");
+
+        // 기존 외부 전문 수집과 계정계 입금을 실제로 호출한다. 정산 승인과 수수료는 검증용 값이다.
+        long deposit = depositAndReconcile(c);
+        assertEquals(List.of("DEBIT:" + c.amount(), "CREDIT:" + c.amount()), bank.queryForList("""
+            SELECT CONCAT(entry_side, ':', amount) FROM bank_core_db.core_ledger_entry
+            WHERE deposit_id = ? ORDER BY entry_id
+            """, String.class, deposit));
+        long payout = preparePayout(c, deposit, true);
+        var ids = bank.queryForMap("""
+            SELECT from_account_id, to_account_id FROM bank_settlement_db.settlement_payout_instruction
+            WHERE payout_id = ?
+            """, payout);
+        long from = ((Number) ids.get("from_account_id")).longValue();
+        long to = ((Number) ids.get("to_account_id")).longValue();
+        BigDecimal beforeFrom = encryptedAccountBalance(from);
+        BigDecimal beforeTo = encryptedAccountBalance(to);
+
+        // 목데이터의 미활성 플랫폼은 지급이 차단된다. 격리 DB에서 등록 활성화를 재현한 뒤 재요청한다.
+        var blocked = org.junit.jupiter.api.Assertions.assertThrows(
+            com.woori.wooriduri.corebank.service.CoreDepositException.class,
+            () -> coreTransfer.execute("integration-settlement", "encrypted-payout-" + payout, Long.toString(payout)));
+        assertEquals("ACCOUNT_NOT_PAYABLE", blocked.code());
+        assertEquals(beforeFrom, encryptedAccountBalance(from));
+        assertEquals(beforeTo, encryptedAccountBalance(to));
+        assertEquals(1, bank.update("""
+            UPDATE bank_settlement_db.platform SET status = 'ACTIVE' WHERE platform_code = ?
+            """, c.platform()));
+
+        var merchant = prepareEncryptedMerchantPayout(payout);
+        long merchantPayout = ((Number) merchant.get("payout_id")).longValue();
+        long merchantAccount = ((Number) merchant.get("to_account_id")).longValue();
+        BigDecimal beforeMerchant = encryptedAccountBalance(merchantAccount);
+        BigDecimal platformAmount = BigDecimal.valueOf(1000);
+        BigDecimal merchantAmount = c.amount().subtract(platformAmount);
+
+        // 각 지시를 두 번 호출해도 지급과 원장은 한 번씩만 반영되어야 한다.
+        for (long instruction : List.of(payout, merchantPayout)) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertEquals("SUCCEEDED", coreTransfer.execute("integration-settlement",
+                    "encrypted-payout-" + instruction, Long.toString(instruction)).status());
+            }
+        }
+        assertEquals(beforeFrom.subtract(c.amount()), encryptedAccountBalance(from));
+        assertEquals(beforeTo.add(platformAmount), encryptedAccountBalance(to));
+        assertEquals(beforeMerchant.add(merchantAmount), encryptedAccountBalance(merchantAccount));
+        assertEquals(List.of("DEBIT:1000", "CREDIT:1000", "DEBIT:" + merchantAmount, "CREDIT:" + merchantAmount),
+            bank.queryForList("""
+                SELECT CONCAT(entry_side, ':', amount) FROM bank_core_db.core_ledger_entry
+                WHERE transfer_payout_id IN (?, ?) ORDER BY entry_id
+                """, String.class, payout, merchantPayout));
+        assertEquals(2L, bank.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_transfer", Long.class));
+        System.out.printf("암호화 계좌 분할 지급: 입금 %s원, 플랫폼 %s원, 입점사 %s원, 지급 원장 4행%n",
+            c.amount(), platformAmount, merchantAmount);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 입점사 또는 플랫폼 한쪽에만 실제 지급한 뒤 취소와 반환이 차단되는지 확인합니다.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "WOORIDURI_ENCRYPTED_PG_IMPORT_TEST", matches = "true")
+    void rejectsCancellationAfterEitherRecipientWasPaid() {
+        trades.collect();
+        var platformOnly = findPayableEncryptedCase("");
+        verifyCancellationAfterSinglePayout(platformOnly, false);
+        verifyCancellationAfterSinglePayout(findPayableEncryptedCase(platformOnly.platform()), true);
+    }
+
+    private Case findPayableEncryptedCase(String excludedPlatform) {
+        return bank.query("""
+            SELECT o.order_record_id, p.payment_record_id, p.pg_id, p.payment_id, p.platform_id,
+                   p.order_id, p.pg_merchant_id, p.amount_krw, o.source_message_id
+            FROM bank_interface_db.interface_platform_order o
+            JOIN bank_interface_db.interface_pg_payment p ON p.platform_id = o.platform_id
+              AND p.order_id = o.order_id AND p.pg_id = o.pg_id AND p.payment_id = o.pg_payment_id
+            JOIN bank_settlement_db.platform pl ON pl.platform_code = o.platform_id
+            JOIN bank_settlement_db.settlement_account a ON a.account_id = pl.settlement_account_id
+            JOIN bank_core_db.core_account ca ON ca.account_id = a.core_account_id
+            JOIN bank_settlement_db.merchant m ON m.platform_id = pl.platform_id AND m.merchant_code = o.merchant_id
+            JOIN bank_settlement_db.settlement_account ma ON ma.account_id = m.settlement_account_id
+            JOIN bank_core_db.core_account mc ON mc.account_id = ma.core_account_id
+            WHERE pl.platform_code <> ? AND ma.owner_type = 'MERCHANT' AND ma.is_verified = 1 AND ma.status = 'ACTIVE'
+              AND mc.owner_type = 'MERCHANT' AND mc.status = 'ACTIVE'
+              AND m.external_merchant_id <> m.merchant_code
+              AND o.order_status = 'COMPLETED' AND o.cancel_status = 'NONE' AND o.hold_status = 'CLEAR'
+              AND p.payment_status = 'APPROVED' AND p.amount_krw = o.order_amount_krw
+              AND p.amount_krw > 1000 AND a.is_verified = 1 AND a.status = 'ACTIVE'
+              AND ca.owner_type = 'PLATFORM' AND ca.status = 'ACTIVE'
+            ORDER BY o.order_record_id LIMIT 1
+            """, (rs, i) -> new Case(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4),
+                rs.getString(5), rs.getString(6), rs.getString(7), rs.getBigDecimal(8), rs.getLong(9)), excludedPlatform).getFirst();
+    }
+
+    private Map<String, Object> prepareEncryptedMerchantPayout(long payout) {
+        // 원본 시드의 검증 계좌를 사용하고, 테스트에서만 해당 상점을 활성화한다.
+        assertEquals(1, bank.update("""
+            UPDATE bank_settlement_db.merchant m
+            JOIN bank_settlement_db.seller_settlement_items s ON s.merchant_id = m.merchant_id
+            JOIN bank_settlement_db.settlement_payout_instruction i ON i.seller_settlement_item_id = s.seller_settlement_item_id
+            SET m.status = 'ACTIVE' WHERE i.payout_id = ?
+            """, payout));
+        assertEquals(1, bank.update("""
+            INSERT INTO bank_settlement_db.settlement_payout_instruction
+                (seller_settlement_item_id, deposit_id, settlement_account_id, from_account_id, to_account_id,
+                 recipient_type, amount, scheduled_at, status, created_at)
+            SELECT s.seller_settlement_item_id, i.deposit_id, a.account_id, i.from_account_id, a.core_account_id,
+                   'MERCHANT', s.seller_settlement_amount, i.scheduled_at, 'SCHEDULED', UTC_TIMESTAMP(3)
+            FROM bank_settlement_db.settlement_payout_instruction i
+            JOIN bank_settlement_db.seller_settlement_items s ON s.seller_settlement_item_id = i.seller_settlement_item_id
+            JOIN bank_settlement_db.merchant m ON m.merchant_id = s.merchant_id
+            JOIN bank_settlement_db.settlement_account a ON a.account_id = m.settlement_account_id
+            WHERE i.payout_id = ?
+            """, payout));
+        return bank.queryForMap("""
+            SELECT m.payout_id, m.to_account_id
+            FROM bank_settlement_db.settlement_payout_instruction m
+            JOIN bank_settlement_db.settlement_payout_instruction p ON p.seller_settlement_item_id = m.seller_settlement_item_id
+            WHERE p.payout_id = ? AND m.recipient_type = 'MERCHANT'
+            """, payout);
+
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 한 수취인의 지급만 실행하고 같은 주문의 취소를 두 번 수집해 결과를 확인합니다.
+     */
+    private void verifyCancellationAfterSinglePayout(Case c, boolean merchantOnly) {
+        long deposit = depositAndReconcile(c);
+        long platformPayout = preparePayout(c, deposit, true);
+        long merchantPayout = ((Number) prepareEncryptedMerchantPayout(platformPayout).get("payout_id")).longValue();
+        bank.update("UPDATE bank_settlement_db.platform SET status = 'ACTIVE' WHERE platform_code = ?", c.platform());
+        long paid = merchantOnly ? merchantPayout : platformPayout;
+        long unpaid = merchantOnly ? platformPayout : merchantPayout;
+        assertEquals("SUCCEEDED", coreTransfer.execute("integration-settlement",
+            "one-side-" + paid, Long.toString(paid)).status());
+
+        // 실제 지급이 끝난 다음에만 플랫폼 DB에서 취소 요청을 생성한다.
+        assertEquals(1, platform.update("""
+            UPDATE platform_db.platform_trade t JOIN platform_db.platform_company p ON p.platform_key = t.platform_key
+            SET t.cancel_status = 'REQUESTED', t.cancel_request_id = ?, t.cancel_requested_at = UTC_TIMESTAMP(3),
+                t.source_revision = t.source_revision + 1
+            WHERE p.platform_code = ? AND t.order_id = ?
+            """, "ONE-SIDE-CANCEL-" + paid, c.platform(), c.order()));
+        trades.collect();
+        refunds.collectRequests();
+        refunds.collectRequests();
+        long refund = refundId(c);
+        assertEquals("REJECTED", status(refund));
+        assertEquals("REFUND_ALREADY_PAID", bank.queryForObject("""
+            SELECT reason FROM bank_settlement_db.settlement_refund WHERE refund_id = ?
+            """, String.class, refund));
+        assertEquals(1L, bank.queryForObject("""
+            SELECT COUNT(*) FROM bank_settlement_db.settlement_refund WHERE payment_record_id = ?
+            """, Long.class, c.paymentId()));
+        assertEquals(List.of("DEBIT", "CREDIT"), bank.queryForList("""
+            SELECT entry_side FROM bank_core_db.core_ledger_entry WHERE transfer_payout_id = ? ORDER BY entry_id
+            """, String.class, paid));
+        assertEquals(0L, bank.queryForObject("""
+            SELECT COUNT(*) FROM bank_core_db.core_transfer WHERE payout_id = ?
+            """, Long.class, unpaid));
+        assertEquals(0, count("core_refund", refund));
+        assertEquals(0, count("core_ledger_entry", refund));
+        assertEquals(BigDecimal.ZERO, bank.queryForObject("""
+            SELECT returned_amount FROM bank_core_db.core_deposit WHERE deposit_id = ?
+            """, BigDecimal.class, deposit));
+        System.out.printf("한쪽 지급 후 취소: %s만 지급, 취소 REJECTED, 지급 원장 2행, 반환 원장 0행%n",
+            merchantOnly ? "MERCHANT" : "PLATFORM");
+    }
+
+    private BigDecimal encryptedAccountBalance(long id) {
+        return bank.queryForObject("""
+            SELECT balance FROM bank_core_db.core_account
+            WHERE account_id = ? AND OCTET_LENGTH(account_number) > 28 AND OCTET_LENGTH(account_number_hmac) = 32
+            """, BigDecimal.class, id);
     }
 
     private long depositAndReconcile(Case c) {
@@ -182,7 +478,12 @@ class ExternalRefundMockDataIntegrationTest {
             """, next, c.platform(), c.order()));
     }
 
-    private long preparePayout(Case c, long deposit) {
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 테스트 대사·승인 결과를 만들고 등록된 지급 계좌 ID를 지급 지시에 연결합니다.
+     */
+    private long preparePayout(Case c, long deposit, boolean useSeededAccount) {
         // 팀 정산계의 테스트 대사·승인·지시를 준비한다. 지급 상태와 원장은 계정계가 직접 기록한다.
         long platformId = bank.queryForObject("""
             SELECT platform_id FROM bank_settlement_db.platform WHERE platform_code = ?
@@ -238,16 +539,19 @@ class ExternalRefundMockDataIntegrationTest {
             JOIN bank_settlement_db.merchant m ON m.platform_id = r.platform_id AND m.merchant_code = o.merchant_id
             WHERE tr.platform_order_id = ?
             """, c.amount(), c.amount(), c.messageId(), c.orderId()));
-        bank.update("""
-            INSERT INTO bank_settlement_db.settlement_account
-                (owner_type, bank_code, bank_name, account_number, account_holder, is_verified, status, platform_id, core_account_id, created_at)
-            SELECT 'PLATFORM', 'MOCK', 'Mock Bank', account_number, holder_name, 1, 'ACTIVE', ?, account_id, UTC_TIMESTAMP(3)
-            FROM bank_core_db.core_account WHERE owner_type = 'PLATFORM' AND owner_ref = CAST(? AS CHAR)
-            """, platformId, platformId);
-        bank.update("""
-            UPDATE bank_settlement_db.platform p JOIN bank_settlement_db.settlement_account a ON a.platform_id = p.platform_id
-            SET p.settlement_account_id = a.account_id, p.status = 'ACTIVE' WHERE p.platform_id = ?
-            """, platformId);
+        // 평문 구버전 환불 테스트에 쓰던 지급 계좌 준비 방식은 유지한다.
+        if (!useSeededAccount) {
+            bank.update("""
+                INSERT INTO bank_settlement_db.settlement_account
+                    (owner_type, bank_code, bank_name, account_number, account_holder, is_verified, status, platform_id, core_account_id, created_at)
+                SELECT 'PLATFORM', 'MOCK', 'Mock Bank', account_number, holder_name, 1, 'ACTIVE', ?, account_id, UTC_TIMESTAMP(3)
+                FROM bank_core_db.core_account WHERE owner_type = 'PLATFORM' AND owner_ref = CAST(? AS CHAR)
+                """, platformId, platformId);
+            bank.update("""
+                UPDATE bank_settlement_db.platform p JOIN bank_settlement_db.settlement_account a ON a.platform_id = p.platform_id
+                SET p.settlement_account_id = a.account_id, p.status = 'ACTIVE' WHERE p.platform_id = ?
+                """, platformId);
+        }
         assertEquals(1, bank.update("""
             INSERT INTO bank_settlement_db.settlement_payout_instruction
                 (seller_settlement_item_id, deposit_id, settlement_account_id, from_account_id, to_account_id,
@@ -256,7 +560,8 @@ class ExternalRefundMockDataIntegrationTest {
                    'PLATFORM', 1000, UTC_TIMESTAMP(3) - INTERVAL 1 HOUR, 'SCHEDULED', UTC_TIMESTAMP(3)
             FROM bank_settlement_db.seller_settlement_items s
             JOIN bank_settlement_db.trade_reconciliations tr ON tr.trade_reconciliation_id = s.trade_reconciliation_id
-            JOIN bank_settlement_db.settlement_account a ON a.platform_id = ?
+            JOIN bank_settlement_db.platform p ON p.platform_id = ?
+            JOIN bank_settlement_db.settlement_account a ON a.account_id = p.settlement_account_id
             JOIN bank_core_db.core_deposit d ON d.deposit_id = ?
             WHERE tr.platform_order_id = ?
             """, platformId, deposit, c.orderId()));

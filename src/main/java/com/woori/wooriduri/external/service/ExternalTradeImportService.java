@@ -1,13 +1,14 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-11-30
- * 기능: 플랫폼 주문과 PG 결제의 버전을 확인해 은행 대외계에 저장합니다.
+ * 기능: 플랫폼 주문과 PG 결제를 전체 또는 신규 범위로 읽어 은행 대외계에 저장합니다.
  */
 package com.woori.wooriduri.external.service;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
 import java.util.HexFormat;
 import java.util.Map;
 import javax.sql.DataSource;
@@ -65,19 +66,73 @@ public class ExternalTradeImportService {
         this.transaction = new TransactionTemplate(new JdbcTransactionManager(bankDataSource));
     }
 
-    /** 결제 자료만 수집한다. 배치 명세나 입금 기록은 각자 별도의 입력을 받는다. */
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 수동 수집에서 주문과 결제 전체의 최신 버전을 확인합니다.
+     */
     public ImportResult collect() {
-        return new ImportResult(collect(platform, ORDERS, "t.trade_id", true),
-            collect(pg, PAYMENTS, "t.transaction_id", false));
+        return new ImportResult(
+            collect(platform, ORDERS, "t.trade_id", true, 0, Long.MAX_VALUE, null),
+            collect(pg, PAYMENTS, "t.transaction_id", false, 0, Long.MAX_VALUE, null));
     }
 
-    private long collect(JdbcTemplate source, String sql, String sourceId, boolean order) {
-        long after = 0;
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 현재 원천 DB의 마지막 번호를 읽어 자동 수집 시작점을 잡습니다.
+     */
+    public long latestOrderId() {
+        return platform.queryForObject("SELECT COALESCE(MAX(trade_id), 0) FROM platform_db.platform_trade", Long.class);
+    }
+
+    public long latestPaymentId() {
+        return pg.queryForObject("SELECT COALESCE(MAX(transaction_id), 0) FROM pg_db.pg_transaction", Long.class);
+    }
+
+    public long collectNewOrders(long after, LocalDateTime throughUtc) {
+        return collectNew(platform, ORDERS, "platform_db.platform_trade", "trade_id", "created_at",
+            true, after, latestOrderId(), throughUtc);
+    }
+
+    public long collectNewPayments(long after, LocalDateTime throughUtc) {
+        return collectNew(pg, PAYMENTS, "pg_db.pg_transaction", "transaction_id", "approved_at",
+            false, after, latestPaymentId(), throughUtc);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 새 원천 행 중 시각이 된 건을 수집하고 미래 시각의 행은 다음 검사에서 다시 확인합니다.
+     */
+    private long collectNew(JdbcTemplate source, String sql, String table, String id, String time,
+            boolean order, long after, long upper, LocalDateTime throughUtc) {
+        if (upper <= after) {
+            return after;
+        }
+        // 미래 거래 뒤에 현재 거래가 들어와도 현재 거래는 이번에 처리한다.
+        // 다음 검사에서는 첫 미래 거래부터 다시 확인하며 이미 반영된 데이터는 기존 중복 방지가 걸러준다.
+        Long nextPending = source.queryForObject("SELECT MIN(" + id + ") FROM " + table
+            + " WHERE " + id + " > ? AND " + id + " <= ? AND " + time + " > ?",
+            Long.class, after, upper, throughUtc);
+        collect(source, sql, "t." + id, order, after, upper, throughUtc);
+        return nextPending == null ? upper : nextPending - 1;
+    }
+
+    private long collect(JdbcTemplate source, String sql, String sourceId, boolean order,
+            long after, long upper, LocalDateTime throughUtc) {
         long applied = 0;
-        // 매 실행마다 처음부터 페이지를 읽는다. 기존 ID 행의 최신 취소·완료 변경도 다시 확인한다.
+        // 수동 수집은 이전 거래의 수정 차수도 검사하고, 자동 수집은 이번 원천 범위와 시각을 사용한다.
+        String condition = " AND " + sourceId + " <= ?";
+        if (throughUtc != null) {
+            condition += order ? " AND t.created_at <= ?" : " AND t.approved_at <= ?";
+        }
+        String select = sql.replace("SELECT ", "SELECT " + sourceId + " AS source_id, ")
+            .replace("ORDER BY", condition + " ORDER BY");
         while (true) {
-            var rows = source.queryForList(sql.replace("SELECT ", "SELECT " + sourceId + " AS source_id, "),
-                after, PAGE_SIZE);
+            var rows = throughUtc == null
+                ? source.queryForList(select, after, upper, PAGE_SIZE)
+                : source.queryForList(select, after, upper, throughUtc, PAGE_SIZE);
             for (var row : rows) {
                 after = ((Number) row.get("source_id")).longValue();
                 if (Boolean.TRUE.equals(transaction.execute(status -> save(row, order)))) {

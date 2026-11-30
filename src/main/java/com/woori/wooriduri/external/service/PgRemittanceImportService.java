@@ -28,15 +28,17 @@ public class PgRemittanceImportService {
 
     private final JdbcTemplate pg;
     private final JdbcTemplate bank;
+    private final PgFundingAccountLookup accounts;
     private final CoreDepositService deposits;
     private final ObjectMapper json;
     private final TransactionTemplate transaction;
 
     public PgRemittanceImportService(@Qualifier("pgJdbcTemplate") JdbcTemplate pg,
             @Qualifier("bankJdbcTemplate") JdbcTemplate bank,
-            @Qualifier("bankDataSource") DataSource bankDataSource, CoreDepositService deposits, ObjectMapper json) {
+            @Qualifier("bankDataSource") DataSource bankDataSource, CoreDepositService deposits, ObjectMapper json, PgFundingAccountLookup accounts) {
         this.pg = pg;
         this.bank = bank;
+        this.accounts = accounts;
         this.deposits = deposits;
         this.json = json;
         this.transaction = new TransactionTemplate(new JdbcTransactionManager(bankDataSource));
@@ -44,6 +46,13 @@ public class PgRemittanceImportService {
 
     /** 명세인 PG_DEPOSIT 전문은 건드리지 않는다. 송금 완료 타입만 읽는다. */
     public ImportResult collect() {
+        return collect(null);
+    }
+
+    /** 일일 실습에서 지정한 날짜의 PG 전문만 수집한다. null이면 기존 전체 수집이다. */
+    public ImportResult collect(java.time.LocalDate day) {
+        String pattern = day == null ? null : "LAB-DAILY-%-"
+            + day.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE) + ":%";
         long after = 0;
         int accepted = 0;
         int rejected = 0;
@@ -53,9 +62,10 @@ public class PgRemittanceImportService {
                 FROM pg_db.pg_outbox o JOIN pg_db.pg_merchant m ON m.merchant_key = o.merchant_key
                 WHERE o.outbox_id > ? AND o.message_type = 'PG_REMITTANCE_COMPLETED'
                   AND o.status IN ('PENDING', 'RETRY', 'ACKED')
+                  AND (? IS NULL OR o.message_id LIKE ?)
                 ORDER BY o.outbox_id LIMIT ?
                 """, (rs, index) -> new Source(rs.getLong(1), rs.getString(2), rs.getString(3),
-                    rs.getString(4), rs.getString(5), rs.getString(6)), after, PAGE_SIZE);
+                    rs.getString(4), rs.getString(5), rs.getString(6)), after, pattern, pattern, PAGE_SIZE);
             // 원천 행마다 은행 트랜잭션을 열어 한 건의 검증 실패가 다른 건에 영향을 주지 않게 한다.
             for (Source source : rows) {
                 after = source.id();
@@ -86,19 +96,9 @@ public class PgRemittanceImportService {
                 || !source.account().equals(text(body, "account_ref", 64))) {
             throw new InvalidRemittance("원천 PG 또는 재원 계좌가 전문과 일치하지 않습니다.");
         }
-        // 송금 전문의 계좌번호를 은행의 플랫폼·PG·MID 등록과 대조하고, 은행 내부 계좌 ID를 구한다.
-        var fund = bank.queryForList("""
-            SELECT a.account_id FROM bank_interface_db.interface_platform i
-            JOIN bank_settlement_db.platform p ON p.platform_id = i.platform_id
-            JOIN bank_core_db.core_account a ON a.account_id = i.fund_account_id
-            WHERE p.platform_code = ? AND i.pg_id = ? AND i.pg_merchant_id = ?
-              AND a.account_number = ? AND a.owner_type = 'FUND'
-            """, String.class, source.platformCode(), source.pgId(), source.mid(), source.account());
-        // 최종 목데이터에서 외부 자금 유입을 기록하는 모의 상대계좌 번호를 사용한다.
-        var clearing = bank.queryForList("""
-            SELECT account_id FROM bank_core_db.core_account
-            WHERE account_number = 'SIM-CLEARING-001' AND owner_type = 'EXTERNAL_CLEARING'
-            """, String.class);
+        // 전문이 등록 계좌와 일치하는지 검증하고 이후 입금은 은행 내부 ID로 처리한다.
+        var fund = accounts.findFund(source.platformCode(), source.pgId(), source.mid(), source.account(), false);
+        var clearing = accounts.findClearing();
         if (fund.size() != 1 || clearing.size() != 1) {
             throw new InvalidRemittance("등록된 재원 계좌 또는 모의 상대계좌를 찾을 수 없습니다.");
         }

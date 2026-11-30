@@ -28,20 +28,29 @@ public class PgBatchImportService {
 
     private final JdbcTemplate pg;
     private final JdbcTemplate bank;
+    private final PgFundingAccountLookup accounts;
     private final ObjectMapper json;
     private final TransactionTemplate transaction;
 
     public PgBatchImportService(@Qualifier("pgJdbcTemplate") JdbcTemplate pg,
             @Qualifier("bankJdbcTemplate") JdbcTemplate bank,
-            @Qualifier("bankDataSource") DataSource bankDataSource, ObjectMapper json) {
+            @Qualifier("bankDataSource") DataSource bankDataSource, ObjectMapper json, PgFundingAccountLookup accounts) {
         this.pg = pg;
         this.bank = bank;
+        this.accounts = accounts;
         this.json = json;
         this.transaction = new TransactionTemplate(new JdbcTransactionManager(bankDataSource));
     }
 
     /** PG_DEPOSIT은 이 수집 작업에서 마감 명세를 가리킨다. 원천 전송함은 읽기 전용으로 접근한다. */
     public ImportResult collect() {
+        return collect(null);
+    }
+
+    /** 일일 실습에서 지정한 날짜의 PG 전문만 수집한다. null이면 기존 전체 수집이다. */
+    public ImportResult collect(java.time.LocalDate day) {
+        String pattern = day == null ? null : "LAB-DAILY-%-"
+            + day.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE) + ":%";
         long after = 0;
         int applied = 0;
         int rejected = 0;
@@ -52,10 +61,11 @@ public class PgBatchImportService {
                        m.platform_code, m.bank_fund_account_ref
                 FROM pg_db.pg_outbox o JOIN pg_db.pg_merchant m ON m.merchant_key = o.merchant_key
                 WHERE o.outbox_id > ? AND o.message_type = 'PG_DEPOSIT'
+                  AND (? IS NULL OR o.message_id LIKE ?)
                 ORDER BY o.outbox_id LIMIT ?
                 """, (row, index) -> new Source(row.getLong("outbox_id"), row.getString("message_id"),
                     row.getString("payload"), row.getString("pg_id"), row.getString("pg_merchant_id"),
-                    row.getString("platform_code"), row.getString("bank_fund_account_ref")), after, PAGE_SIZE);
+                    row.getString("platform_code"), row.getString("bank_fund_account_ref")), after, pattern, pattern, PAGE_SIZE);
             for (Source source : rows) {
                 after = source.id();
                 switch (transaction.execute(status -> save(source))) {
@@ -109,17 +119,14 @@ public class PgBatchImportService {
         }
     }
 
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 명세의 재원 계좌를 등록 정보와 대조하고 같은 배치의 동시 반영을 막습니다.
+     */
     private void verifyRegistration(Source source) {
-        // 등록된 PG와 MID에 해당하는 행을 잠가, 같은 배치가 다른 메시지로 올 때도 순차 처리한다.
-        var accounts = bank.queryForList("""
-            SELECT a.account_number
-            FROM bank_interface_db.interface_platform i
-            JOIN bank_settlement_db.platform p ON p.platform_id = i.platform_id
-            JOIN bank_core_db.core_account a ON a.account_id = i.fund_account_id
-            WHERE p.platform_code = ? AND i.pg_id = ? AND i.pg_merchant_id = ?
-            FOR UPDATE
-            """, String.class, source.platform(), source.pgId(), source.mid());
-        require(accounts.size() == 1 && source.account().equals(accounts.getFirst()),
+        // 등록 행을 잠가 같은 배치가 서로 다른 메시지로 들어와도 순차 처리한다.
+        require(accounts.findFund(source.platform(), source.pgId(), source.mid(), source.account(), true).size() == 1,
             "은행 등록 플랫폼·PG·MID·재원계좌와 일치하지 않습니다.");
     }
 
