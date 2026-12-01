@@ -1,0 +1,217 @@
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-11-30
+ * 기능: 플랫폼 주문과 PG 결제를 전체 또는 신규 범위로 읽어 은행 대외계에 저장합니다.
+ */
+package com.woori.wooriduri.external.service;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
+import java.util.HexFormat;
+import java.util.Map;
+import javax.sql.DataSource;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
+
+/** 플랫폼·PG의 원천 거래를 읽어 은행 대외계에 수집한다. */
+@Service
+public class ExternalTradeImportService {
+    // 원천 스키마의 내부 번호는 조인에만 쓰고 은행에는 양쪽이 공유하는 업무 코드를 저장한다.
+    private static final String ORDERS = """
+        SELECT c.platform_code AS platform_id, t.order_id, s.merchant_code AS merchant_id,
+               t.pg_id, t.pg_payment_id, t.amount_krw AS order_amount_krw,
+               CASE WHEN t.cancel_status = 'CONFIRMED' THEN t.amount_krw ELSE 0 END AS canceled_amount_krw,
+               'KRW' AS currency, t.status AS order_status, t.service_completed_at,
+               t.contract_snapshot, s.account_snapshot, t.source_revision, t.completion_event,
+               t.hold_status, t.created_at AS ordered_at, t.cancel_status
+        FROM platform_db.platform_trade t
+        JOIN platform_db.platform_company c ON c.platform_key = t.platform_key
+        JOIN platform_db.platform_seller s ON s.seller_id = t.seller_id AND s.platform_key = t.platform_key
+        WHERE t.trade_id > ? AND t.status IN ('PAID', 'COMPLETED', 'CANCELED')
+        ORDER BY t.trade_id LIMIT ?
+        """;
+    private static final String PAYMENTS = """
+        SELECT t.pg_id, t.payment_id, m.platform_code AS platform_id, t.merchant_ref AS merchant_id,
+               t.order_ref AS order_id, m.pg_merchant_id, t.amount_krw,
+               CASE WHEN t.status = 'CANCELED' THEN t.amount_krw ELSE 0 END AS cancel_amount_krw,
+               0 AS pg_fee_krw, 'KRW' AS currency, t.status AS payment_status, t.approved_at,
+               t.canceled_at, t.source_revision
+        FROM pg_db.pg_transaction t
+        JOIN pg_db.pg_merchant m ON m.merchant_key = t.merchant_key AND m.pg_id = t.pg_id
+        WHERE t.transaction_id > ?
+        ORDER BY t.transaction_id LIMIT ?
+        """;
+    private static final int PAGE_SIZE = 250;
+
+    private final JdbcTemplate platform;
+    private final JdbcTemplate pg;
+    private final JdbcTemplate bank;
+    private final ObjectMapper json;
+    private final TransactionTemplate transaction;
+
+    public ExternalTradeImportService(@Qualifier("platformJdbcTemplate") JdbcTemplate platform,
+            @Qualifier("pgJdbcTemplate") JdbcTemplate pg, @Qualifier("bankJdbcTemplate") JdbcTemplate bank,
+            @Qualifier("bankDataSource") DataSource bankDataSource, ObjectMapper json) {
+        this.platform = platform;
+        this.pg = pg;
+        this.bank = bank;
+        this.json = json;
+        this.transaction = new TransactionTemplate(new JdbcTransactionManager(bankDataSource));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 수동 수집에서 주문과 결제 전체의 최신 버전을 확인합니다.
+     */
+    public ImportResult collect() {
+        return new ImportResult(
+            collect(platform, ORDERS, "t.trade_id", true, 0, Long.MAX_VALUE, null),
+            collect(pg, PAYMENTS, "t.transaction_id", false, 0, Long.MAX_VALUE, null));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 현재 원천 DB의 마지막 번호를 읽어 자동 수집 시작점을 잡습니다.
+     */
+    public long latestOrderId() {
+        return platform.queryForObject("SELECT COALESCE(MAX(trade_id), 0) FROM platform_db.platform_trade", Long.class);
+    }
+
+    public long latestPaymentId() {
+        return pg.queryForObject("SELECT COALESCE(MAX(transaction_id), 0) FROM pg_db.pg_transaction", Long.class);
+    }
+
+    public long collectNewOrders(long after, LocalDateTime throughUtc) {
+        return collectNew(platform, ORDERS, "platform_db.platform_trade", "trade_id", "created_at",
+            true, after, latestOrderId(), throughUtc);
+    }
+
+    public long collectNewPayments(long after, LocalDateTime throughUtc) {
+        return collectNew(pg, PAYMENTS, "pg_db.pg_transaction", "transaction_id", "approved_at",
+            false, after, latestPaymentId(), throughUtc);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-11-30
+     * 기능: 새 원천 행 중 시각이 된 건을 수집하고 미래 시각의 행은 다음 검사에서 다시 확인합니다.
+     */
+    private long collectNew(JdbcTemplate source, String sql, String table, String id, String time,
+            boolean order, long after, long upper, LocalDateTime throughUtc) {
+        if (upper <= after) {
+            return after;
+        }
+        // 미래 거래 뒤에 현재 거래가 들어와도 현재 거래는 이번에 처리한다.
+        // 다음 검사에서는 첫 미래 거래부터 다시 확인하며 이미 반영된 데이터는 기존 중복 방지가 걸러준다.
+        Long nextPending = source.queryForObject("SELECT MIN(" + id + ") FROM " + table
+            + " WHERE " + id + " > ? AND " + id + " <= ? AND " + time + " > ?",
+            Long.class, after, upper, throughUtc);
+        collect(source, sql, "t." + id, order, after, upper, throughUtc);
+        return nextPending == null ? upper : nextPending - 1;
+    }
+
+    private long collect(JdbcTemplate source, String sql, String sourceId, boolean order,
+            long after, long upper, LocalDateTime throughUtc) {
+        long applied = 0;
+        // 수동 수집은 이전 거래의 수정 차수도 검사하고, 자동 수집은 이번 원천 범위와 시각을 사용한다.
+        String condition = " AND " + sourceId + " <= ?";
+        if (throughUtc != null) {
+            condition += order ? " AND t.created_at <= ?" : " AND t.approved_at <= ?";
+        }
+        String select = sql.replace("SELECT ", "SELECT " + sourceId + " AS source_id, ")
+            .replace("ORDER BY", condition + " ORDER BY");
+        while (true) {
+            var rows = throughUtc == null
+                ? source.queryForList(select, after, upper, PAGE_SIZE)
+                : source.queryForList(select, after, upper, throughUtc, PAGE_SIZE);
+            for (var row : rows) {
+                after = ((Number) row.get("source_id")).longValue();
+                if (Boolean.TRUE.equals(transaction.execute(status -> save(row, order)))) {
+                    applied++;
+                }
+            }
+            if (rows.size() < PAGE_SIZE) {
+                return applied;
+            }
+        }
+    }
+
+    private boolean save(Map<String, Object> row, boolean order) {
+        String peer = (String) row.get(order ? "platform_id" : "pg_id");
+        // 원천 행 번호와 수정 차수를 합쳐 한 버전의 수집을 식별한다.
+        String reference = row.get("source_id") + ":" + row.get("source_revision");
+        String payload = json.writeValueAsString(row);
+        String hash = sha256(payload);
+        String peerType = order ? "PLATFORM" : "PG";
+        String messageType = order ? "PLATFORM_ORDER" : "PG_PAYMENT";
+
+        // 원문 기록과 은행 사본 저장은 같은 트랜잭션이다. 중간에 실패하면 함께 롤백된다.
+        bank.update("""
+            INSERT INTO bank_interface_db.interface_message
+                (direction, peer_type, peer_id, message_type, external_id, payload, payload_hash, status, created_at)
+            VALUES ('IN', ?, ?, ?, ?, ?, ?, 'RECEIVED', UTC_TIMESTAMP(3))
+            ON DUPLICATE KEY UPDATE message_id = message_id
+            """, peerType, peer, messageType, reference, payload, hash);
+        var message = bank.queryForMap("""
+            SELECT message_id, payload_hash, status FROM bank_interface_db.interface_message
+            WHERE direction = 'IN' AND peer_type = ? AND peer_id = ? AND message_type = ? AND external_id = ?
+            FOR UPDATE
+            """, peerType, peer, messageType, reference);
+        if (!hash.equals(message.get("payload_hash"))) {
+            throw new IllegalStateException("같은 원천 거래 버전의 내용이 달라졌습니다. " + messageType + " " + reference);
+        }
+        if ("APPLIED".equals(message.get("status"))) {
+            return false;
+        }
+        long messageId = ((Number) message.get("message_id")).longValue();
+        upsert(row, order, messageId);
+        bank.update("""
+            UPDATE bank_interface_db.interface_message SET status = 'APPLIED', processed_at = UTC_TIMESTAMP(3)
+            WHERE message_id = ?
+            """, messageId);
+        return true;
+    }
+
+    private void upsert(Map<String, Object> row, boolean order, long messageId) {
+        String table = order ? "interface_platform_order" : "interface_pg_payment";
+        var columns = new java.util.ArrayList<>(row.keySet());
+        columns.remove("source_id");
+        columns.remove("source_revision");
+        columns.add(0, "source_message_id");
+        // MySQL은 대입 순서대로 평가하므로 비교 기준인 원천 버전은 마지막에 갱신한다.
+        columns.add("source_revision");
+        var updates = columns.stream()
+            .map(column -> column + " = IF(incoming.source_revision > " + table + ".source_revision, incoming."
+                + column + ", " + table + "." + column + ")")
+            .toList();
+        var values = columns.stream()
+            .map(column -> column.equals("source_message_id") ? messageId : row.get(column))
+            .toArray();
+        // 컬럼명은 위 고정 SELECT의 별칭이며 원천 값은 모두 바인딩한다.
+        // 결제 재수집에는 deposit_id와 allocated_amount를 포함하지 않아 확정된 입금 귀속을 보존한다.
+        bank.update("INSERT INTO bank_interface_db." + table + " (" + String.join(", ", columns) + ") VALUES ("
+            + String.join(", ", java.util.Collections.nCopies(columns.size(), "?")) + ") AS incoming "
+            + "ON DUPLICATE KEY UPDATE " + String.join(", ", updates), values);
+    }
+
+    static String sha256(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256을 사용할 수 없습니다.", exception);
+        }
+    }
+
+    /** 이번 실행에서 새로 반영 처리한 원천 버전별 건수. */
+    public record ImportResult(long orders, long payments) {}
+}
