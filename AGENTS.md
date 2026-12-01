@@ -18,6 +18,7 @@
 ## 패키지와 파일 이름
 
 - 기능별로 `controller`, `service`, `repository`, `dto`, `entity`를 기본 하위 패키지로 사용합니다. 실제 책임이 없는 패키지는 빈 상태로 두고 불필요한 클래스를 만들지 않습니다.
+- `.gitkeep`이 있는 폴더에 실제 파일을 추가해 더 이상 빈 폴더가 아니게 되면, 해당 폴더의 `.gitkeep`을 삭제합니다.
 - `controller`는 HTTP 요청과 응답, `service`는 업무 규칙, `repository`는 데이터 접근, `dto`는 경계에서 주고받는 데이터, `entity`는 영속성 모델을 맡습니다. 엔티티를 API 응답으로 바로 노출하지 않습니다.
 - DTO 파일명에는 `Dto` 또는 `DTO`를 기계적으로 붙이지 않습니다. 역할이 드러나게 `LoginRequest`, `LoginResponse`, `SettlementSummaryResponse`처럼 이름 짓습니다.
 - 요청과 응답을 구분하고, 한 파일에는 하나의 주요 Java 타입을 둡니다. 패키지명은 소문자, 클래스명은 PascalCase로 작성합니다.
