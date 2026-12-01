@@ -37,23 +37,14 @@ reconciliation_status는 PENDING, 예약·지급·반환 누적액은 처음에 
 
 ## DB 확장과 설치
 
-기존 41개 테이블은 변경하지 않는다. 재시작 후에도 요청 키 충돌을 검사하려고
-bank_core_db.core_deposit_request 테이블 한 개를 추가했다(총 42개).
-actor_hash/key_hash는 주체와 요청 키의 해시다. 비밀번호나 Bearer 토큰 원문은 저장하지 않는다.
+은행 기본 스키마 `mysql/init/bank/01_schema_bank_db.sql`에 계정계 요청 테이블 3개가 포함된다.
+`core_deposit_request`의 actor_hash/key_hash는 주체와 요청 키의 해시다. 비밀번호나 Bearer 토큰 원문은 저장하지 않는다.
 입금과 요청 키 연결은 같은 트랜잭션이며 실패한 작업의 키 행도 롤백된다.
 
-새 Docker 볼륨은 최종 목데이터 적재 후 mysql/migrations/001-core-deposit-request.sql을 자동 적용한다.
-이미 초기화한 DB에는 아래 추가 SQL을 별도로 한 번 적용한다. 기존 볼륨을 삭제하지 않는다.
-저장소 루트에서 실행하며 Docker Compose 명령은 실제 비밀번호를 출력하지 않는다.
+새 Docker 볼륨은 기본 스키마에서 요청 테이블을 함께 생성한 뒤 목데이터를 적재한다.
+이미 초기화한 DB에는 기본 스키마 SQL을 다시 실행하지 않는다. 누락된 테이블이 있다면 별도 변경 절차로 적용한다.
+로컬 입금 검증은 격리된 새 MySQL에서 `bash scripts/verify-encrypted-mock-data.sh --pg-import`로 실행한다.
 
-```sh
-docker compose --env-file .env -f mysql/docker-compose.yml exec -T bank-db \
-  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' \
-  < mysql/migrations/001-core-deposit-request.sql
-./gradlew test
-```
-
-이 로컬 DB에는 추가 SQL을 적용하고 테스트했다. 팀 DB·원격 DB에는 자동 적용하지 않았다.
 테스트는 자체 가상 계좌·입금·원장만 만들고 FK 순서대로 해당 데이터만 정리한다.
 기존 데이터는 삭제하지 않으며 AUTO_INCREMENT 번호는 테스트 후에도 소모될 수 있다.
 
