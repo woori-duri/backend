@@ -11,13 +11,6 @@ services:
       - ./init/bank/01_schema_bank_db.sql:/docker-entrypoint-initdb.d/01_schema_bank_db.sql:ro
       - ./init/bank/02_seed_bank_db.sql:/docker-entrypoint-initdb.d/02_seed_bank_db.sql:ro
       - ./init/bank/03_seed_contract_bank_db.sql:/docker-entrypoint-initdb.d/03_seed_contract_bank_db.sql:ro
-      - ./migrations/001-core-deposit-request.sql:/docker-entrypoint-initdb.d/10-001-core-deposit-request.sql:ro
-      - ./migrations/002-core-transfer-request.sql:/docker-entrypoint-initdb.d/10-002-core-transfer-request.sql:ro
-      - ./migrations/003-core-transfer-request-lookup.sql:/docker-entrypoint-initdb.d/10-003-core-transfer-request-lookup.sql:ro
-      - ./migrations/004-core-transfer-retry-request.sql:/docker-entrypoint-initdb.d/10-004-core-transfer-retry-request.sql:ro
-      - ./migrations/005-core-refund-request.sql:/docker-entrypoint-initdb.d/10-005-core-refund-request.sql:ro
-      - ./migrations/006-core-refund-retry-request.sql:/docker-entrypoint-initdb.d/10-006-core-refund-retry-request.sql:ro
-      - ./migrations/007-interface-import-checkpoint.sql:/docker-entrypoint-initdb.d/10-007-interface-import-checkpoint.sql:ro
     restart: unless-stopped
 
   pg-db:
@@ -32,7 +25,6 @@ services:
       - ./init/pg/01_schema_pg_db.sql:/docker-entrypoint-initdb.d/01_schema_pg_db.sql:ro
       - ./init/pg/02_seed_pg_db.sql:/docker-entrypoint-initdb.d/02_seed_pg_db.sql:ro
       - ./init/pg/03_source_pg_transactions.sql:/docker-entrypoint-initdb.d/03_source_pg_transactions.sql:ro
-      - ./init/pg/01-refund-reply-inbox.sql:/docker-entrypoint-initdb.d/90-refund-reply-inbox.sql:ro
     restart: unless-stopped
 
   platform-db:
@@ -47,7 +39,6 @@ services:
       - ./init/platform/01_schema_platform_db.sql:/docker-entrypoint-initdb.d/01_schema_platform_db.sql:ro
       - ./init/platform/02_seed_platform_db.sql:/docker-entrypoint-initdb.d/02_seed_platform_db.sql:ro
       - ./init/platform/03_source_platform_trades.sql:/docker-entrypoint-initdb.d/03_source_platform_trades.sql:ro
-      - ./init/platform/01-refund-reply-inbox.sql:/docker-entrypoint-initdb.d/90-refund-reply-inbox.sql:ro
     restart: unless-stopped
 
 volumes:

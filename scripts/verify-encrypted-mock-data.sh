@@ -43,7 +43,7 @@ done
 
 # Compose와 같은 스키마 → 시드 → 원천 파일 순서로 적재한다.
 for group in "${final_groups[@]}"; do
-    for sql in mysql/init/"$group"/0[123]_*.sql; do
+    for sql in mysql/init/"$group"/01_schema_*.sql mysql/init/"$group"/0[23]_*.sql; do
         load < "$sql"
     done
     if [[ -n "$verify_dir" ]]; then
@@ -54,10 +54,6 @@ for group in "${final_groups[@]}"; do
         fi
     fi
 done
-for sql in mysql/migrations/*.sql mysql/init/{pg,platform}/01-refund-reply-inbox.sql; do
-    load < "$sql"
-done
-
 # 팀 키를 받기 전에는 임시 DB의 재원 계좌와 외부 상대계정의 검색값만 재생성한다.
 # 원본 SQL과 계좌 암호문은 그대로 둔다.
 if [[ -n "$mode" && ${WOORIDURI_VERIFY_TEMP_LOOKUP_KEY:-false} == true ]]; then

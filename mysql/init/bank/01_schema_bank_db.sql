@@ -596,6 +596,7 @@ CREATE TABLE `bank_core_db`.`core_account` (
   `holder_name` VARCHAR(100) NOT NULL,
   PRIMARY KEY (`account_id`),
   UNIQUE KEY `uk_core_account_01` (account_number_hmac),
+  KEY `idx_core_account_owner_lookup` (`owner_type`, `owner_ref`, `status`, `account_id`),
   CONSTRAINT `chk_core_account_01` CHECK (held_balance>=0 AND (owner_type='EXTERNAL_CLEARING' OR balance>=held_balance)),
   CONSTRAINT `chk_core_account_02` CHECK (status IN ('ACTIVE','FROZEN','CLOSED'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -681,6 +682,41 @@ CREATE TABLE `bank_core_db`.`core_ledger_entry` (
   CONSTRAINT `chk_core_ledger_entry_01` CHECK ((deposit_id IS NOT NULL)+(transfer_payout_id IS NOT NULL)+(refund_id IS NOT NULL)=1),
   CONSTRAINT `chk_core_ledger_entry_02` CHECK (amount>0),
   CONSTRAINT `chk_core_ledger_entry_03` CHECK (entry_side IN ('DEBIT','CREDIT'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 담당자: 최종관 / 날짜: 2026-12-01
+-- 계정계 요청 키와 거래 ID를 연결해 재전송된 요청이 여러 번 반영되는 일을 막는다.
+-- 지급·반환의 재시도 해시가 비어 있으면 최초 실행 요청이다.
+-- 지급 결과를 요청자와 지급 지시 ID로 조회할 수 있도록 복합 인덱스를 함께 만든다.
+CREATE TABLE bank_core_db.core_deposit_request (
+    actor_hash CHAR(64) NOT NULL,
+    key_hash CHAR(64) NOT NULL,
+    payload_hash CHAR(64) NOT NULL,
+    deposit_id BIGINT NULL,
+    created_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (actor_hash, key_hash),
+    CONSTRAINT fk_core_deposit_request_deposit FOREIGN KEY (deposit_id)
+        REFERENCES bank_core_db.core_deposit(deposit_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE bank_core_db.core_transfer_request (
+    actor_hash CHAR(64) NOT NULL,
+    key_hash CHAR(64) NOT NULL,
+    payout_id BIGINT NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    retry_payload_hash CHAR(64) NULL,
+    PRIMARY KEY (actor_hash, key_hash),
+    KEY idx_core_transfer_request_actor_payout (actor_hash, payout_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE bank_core_db.core_refund_request (
+    actor_hash CHAR(64) NOT NULL,
+    key_hash CHAR(64) NOT NULL,
+    refund_id BIGINT NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    retry_payload_hash CHAR(64) NULL,
+    PRIMARY KEY (actor_hash, key_hash),
+    KEY idx_core_refund_request_actor_refund (actor_hash, refund_id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 -- 05-foreign-keys.sql
