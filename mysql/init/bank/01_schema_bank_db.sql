@@ -1,5 +1,7 @@
--- bank MySQL 8.4 초기화 SQL: 데이터베이스, 테이블, 외래키 순서로 실행합니다.
--- 새 데이터 볼륨을 초기화할 때 한 번 실행합니다.
+-- bank MySQL 8.4 초기화 SQL: 데이터베이스 → 테이블 → 외래키 순서.
+-- 새 개발용 데이터 볼륨에 1회 실행. 기존 DB 마이그레이션용 아님.
+-- law, industry_template, platform_template은 기존 합의대로 담당자 별도 관리.
+-- 템플릿 참조 FK 2개는 해당 테이블 통합 후 추가.
 
 SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
 SET time_zone = '+00:00';
@@ -26,8 +28,8 @@ CREATE TABLE `bank_settlement_db`.`settlement_request` (
   `received_at` DATETIME(3) NOT NULL,
   `status` VARCHAR(16) NOT NULL,
   PRIMARY KEY (`request_id`),
-  UNIQUE KEY `uk_settlement_request_01` (`message_id`),
-  UNIQUE KEY `uk_settlement_request_02` (`platform_id`, `external_request_id`),
+  UNIQUE KEY `uk_settlement_request_01` (message_id),
+  UNIQUE KEY `uk_settlement_request_02` (platform_id,external_request_id),
   CONSTRAINT `chk_settlement_request_01` CHECK (status IN ('RECEIVED','PROCESSING','COMPLETED','HELD'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
@@ -44,8 +46,8 @@ CREATE TABLE `bank_settlement_db`.`trade_reconciliations` (
   `input_snapshot` JSON NOT NULL,
   `checked_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`trade_reconciliation_id`),
-  UNIQUE KEY `uk_trade_reconciliations_01` (`platform_order_id`),
-  UNIQUE KEY `uk_trade_reconciliations_02` (`pg_payment_id`),
+  UNIQUE KEY `uk_trade_reconciliations_01` (platform_order_id),
+  UNIQUE KEY `uk_trade_reconciliations_02` (pg_payment_id),
   CONSTRAINT `chk_trade_reconciliations_01` CHECK (trade_status IN ('PENDING','WAITING_DATA','PROCESSING','MATCHED','MISMATCHED')),
   CONSTRAINT `chk_trade_reconciliations_02` CHECK (trade_status<>'MATCHED' OR (pg_payment_id IS NOT NULL AND platform_pg_expected_amount IS NOT NULL AND pg_approved_amount IS NOT NULL AND platform_pg_expected_amount=pg_approved_amount AND platform_pg_cancelled_amount IS NOT NULL AND pg_cancelled_amount IS NOT NULL AND platform_pg_cancelled_amount=pg_cancelled_amount))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -75,8 +77,8 @@ CREATE TABLE `bank_settlement_db`.`seller_settlement_items` (
   `scheduled_at` DATETIME(3) NULL,
   `platform_payout_amount` DECIMAL(19,0) NULL,
   PRIMARY KEY (`seller_settlement_item_id`),
-  UNIQUE KEY `uk_seller_settlement_items_01` (`trade_reconciliation_id`),
-  KEY `idx_seller_settlement_items_01` (`approval_status`, `scheduled_at`),
+  UNIQUE KEY `uk_seller_settlement_items_01` (trade_reconciliation_id),
+  KEY `idx_seller_settlement_items_01` (approval_status,scheduled_at),
   CONSTRAINT `chk_seller_settlement_items_01` CHECK (approval_status IN ('PENDING','APPROVED','HELD','CANCELED')),
   CONSTRAINT `chk_seller_settlement_items_02` CHECK (approval_status <> 'APPROVED' OR (approved_at IS NOT NULL AND scheduled_at IS NOT NULL AND scheduled_at>=approved_at AND scheduled_payout_date IS NOT NULL AND approval_mode IS NOT NULL AND contract_id IS NOT NULL AND merchant_id IS NOT NULL AND eligibility_status='ELIGIBLE' AND calculation_status='CALCULATED' AND settlement_base_amount IS NOT NULL AND platform_fee_amount IS NOT NULL AND seller_discount_burden_amount=0 AND seller_discount_burden_amount IS NOT NULL AND seller_pg_fee_burden_amount=0 AND seller_pg_fee_burden_amount IS NOT NULL AND seller_settlement_amount IS NOT NULL AND platform_payout_amount IS NOT NULL AND seller_settlement_amount>=0 AND platform_payout_amount>=0 AND platform_payout_amount=platform_fee_amount AND seller_settlement_amount+platform_payout_amount=settlement_base_amount)),
   CONSTRAINT `chk_seller_settlement_items_03` CHECK (eligibility_status IN ('PENDING','WAITING_TRADE','WAITING_PAYMENT','WAITING_USAGE','ELIGIBLE','HELD','EXCLUDED')),
@@ -97,7 +99,7 @@ CREATE TABLE `bank_settlement_db`.`pg_settlement_reconciliations` (
   `checked_at` DATETIME(3) NOT NULL,
   `payment_record_id` BIGINT NULL,
   PRIMARY KEY (`pg_settlement_reconciliation_id`),
-  UNIQUE KEY `uk_pg_settlement_reconciliations_01` (`batch_item_id`),
+  UNIQUE KEY `uk_pg_settlement_reconciliations_01` (batch_item_id),
   CONSTRAINT `chk_pg_settlement_reconciliations_01` CHECK (status IN ('PENDING','WAITING_DATA','MATCHED','MISMATCHED','HELD')),
   CONSTRAINT `chk_pg_settlement_reconciliations_02` CHECK (status<>'MATCHED' OR (payment_record_id IS NOT NULL AND calculated_pg_expected_amount IS NOT NULL AND statement_pg_settlement_amount IS NOT NULL AND calculated_pg_expected_amount=statement_pg_settlement_amount AND calculated_pg_fee_amount IS NOT NULL AND calculated_pg_fee_amount=0 AND statement_pg_fee_amount IS NOT NULL AND statement_pg_fee_amount=0))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -114,8 +116,8 @@ CREATE TABLE `bank_settlement_db`.`pg_deposit_reconciliations` (
   `checked_at` DATETIME(3) NOT NULL,
   `deposit_id` BIGINT NULL,
   PRIMARY KEY (`pg_deposit_reconciliation_id`),
-  UNIQUE KEY `uk_pg_deposit_reconciliations_01` (`batch_record_id`),
-  UNIQUE KEY `uk_pg_deposit_reconciliations_02` (`deposit_id`),
+  UNIQUE KEY `uk_pg_deposit_reconciliations_01` (batch_record_id),
+  UNIQUE KEY `uk_pg_deposit_reconciliations_02` (deposit_id),
   CONSTRAINT `chk_pg_deposit_reconciliations_01` CHECK (deposit_status IN ('PENDING','WAITING_DEPOSIT','WAITING_CORE','MATCHED','MISMATCHED')),
   CONSTRAINT `chk_pg_deposit_reconciliations_02` CHECK (deposit_status<>'MATCHED' OR (deposit_id IS NOT NULL AND statement_pg_payout_amount IS NOT NULL AND verified_bank_deposit_amount IS NOT NULL AND core_posted_amount IS NOT NULL AND statement_pg_payout_amount=verified_bank_deposit_amount AND core_posted_amount=verified_bank_deposit_amount))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -138,7 +140,7 @@ CREATE TABLE `bank_settlement_db`.`payout_checks` (
   `checked_at` DATETIME(3) NOT NULL,
   `seller_settlement_item_id` BIGINT NOT NULL,
   PRIMARY KEY (`payout_check_id`),
-  UNIQUE KEY `uk_payout_checks_01` (`seller_settlement_item_id`),
+  UNIQUE KEY `uk_payout_checks_01` (seller_settlement_item_id),
   CONSTRAINT `chk_payout_checks_01` CHECK (payout_status IN ('PENDING','PAYABLE','WAITING','HELD','EXCLUDED'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
@@ -156,8 +158,8 @@ CREATE TABLE `bank_settlement_db`.`settlement_payout_instruction` (
   `reserved_amount` DECIMAL(19,0) NOT NULL DEFAULT 0,
   `created_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`payout_id`),
-  UNIQUE KEY `uk_settlement_payout_instruction_01` (`seller_settlement_item_id`, `recipient_type`),
-  KEY `idx_settlement_payout_instruction_01` (`status`, `scheduled_at`),
+  UNIQUE KEY `uk_settlement_payout_instruction_01` (seller_settlement_item_id,recipient_type),
+  KEY `idx_settlement_payout_instruction_01` (status,scheduled_at),
   CONSTRAINT `chk_settlement_payout_instruction_01` CHECK (recipient_type IN ('MERCHANT','PLATFORM')),
   CONSTRAINT `chk_settlement_payout_instruction_02` CHECK (status IN ('SCHEDULED','RESERVED','PAID','CANCELED','HELD')),
   CONSTRAINT `chk_settlement_payout_instruction_03` CHECK (amount>0 AND ((status='RESERVED' AND reserved_amount=amount) OR (status<>'RESERVED' AND reserved_amount=0)))
@@ -176,7 +178,7 @@ CREATE TABLE `bank_settlement_db`.`settlement_refund` (
   `requested_at` DATETIME(3) NOT NULL,
   `updated_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`refund_id`),
-  UNIQUE KEY `uk_settlement_refund_01` (`payment_record_id`),
+  UNIQUE KEY `uk_settlement_refund_01` (payment_record_id),
   CONSTRAINT `chk_settlement_refund_01` CHECK (amount>0),
   CONSTRAINT `chk_settlement_refund_02` CHECK (status IN ('REQUESTED','HELD','APPROVED','BANK_RETURNED','COMPLETED','REJECTED'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -191,9 +193,9 @@ CREATE TABLE `bank_settlement_db`.`settlement_event` (
   `evidence` JSON NOT NULL,
   `occurred_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`event_id`),
-  UNIQUE KEY `uk_settlement_event_01` (`event_key`),
-  KEY `idx_settlement_event_01` (`entity_type`, `entity_id`, `occurred_at`),
-  KEY `idx_settlement_event_02` (`occurred_at`, `event_id`)
+  UNIQUE KEY `uk_settlement_event_01` (event_key),
+  KEY `idx_settlement_event_01` (entity_type,entity_id,occurred_at),
+  KEY `idx_settlement_event_02` (occurred_at,event_id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_settlement_db`.`industry` (
@@ -202,23 +204,8 @@ CREATE TABLE `bank_settlement_db`.`industry` (
   `industry_name` VARCHAR(100) NOT NULL,
   `is_active` TINYINT(1) NOT NULL DEFAULT 1,
   PRIMARY KEY (`industry_id`),
-  UNIQUE KEY `uk_industry_01` (`industry_code`),
+  UNIQUE KEY `uk_industry_01` (industry_code),
   CONSTRAINT `chk_industry_01` CHECK (is_active IN (0,1))
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
-
-CREATE TABLE `bank_settlement_db`.`law` (
-  `law_id` BIGINT NOT NULL AUTO_INCREMENT,
-  `category` VARCHAR(32) NOT NULL,
-  `law_type` VARCHAR(32) NOT NULL,
-  `law_name` VARCHAR(255) NOT NULL,
-  `provision` VARCHAR(255) NOT NULL,
-  `version_label` VARCHAR(128) NOT NULL,
-  `effective_from` DATE NOT NULL,
-  `source_text` LONGTEXT NOT NULL,
-  `source_url` VARCHAR(2048) NOT NULL,
-  `verified_at` DATE NULL,
-  PRIMARY KEY (`law_id`),
-  UNIQUE KEY `uk_law_01` (`category`, `law_type`, `law_name`, `provision`, `version_label`)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_settlement_db`.`user_account` (
@@ -228,32 +215,13 @@ CREATE TABLE `bank_settlement_db`.`user_account` (
   `role` VARCHAR(32) NOT NULL,
   `is_active` TINYINT(1) NOT NULL DEFAULT 1,
   `created_at` DATETIME(3) NOT NULL,
+  `platform_id` BIGINT NULL,
+  `merchant_id` BIGINT NULL,
   PRIMARY KEY (`user_id`),
-  UNIQUE KEY `uk_user_account_01` (`username`),
+  UNIQUE KEY `uk_user_account_01` (username),
   CONSTRAINT `chk_user_account_01` CHECK (is_active IN (0,1)),
-  CONSTRAINT `chk_user_account_02` CHECK (role IN ('TEMPLATE_MANAGER','APPROVER','OPERATOR','ANALYST'))
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
-
-CREATE TABLE `bank_settlement_db`.`industry_template` (
-  `template_id` BIGINT NOT NULL AUTO_INCREMENT,
-  `industry_id` BIGINT NOT NULL,
-  `version` VARCHAR(64) NOT NULL,
-  `status` VARCHAR(20) NOT NULL,
-  `approved_by` BIGINT NULL,
-  `approved_at` DATETIME(3) NULL,
-  `rejection_reason` VARCHAR(500) NULL,
-  `recipients` JSON NOT NULL,
-  `fee_policy` JSON NOT NULL,
-  `confirm_rule` JSON NOT NULL,
-  `settlement_cycle` JSON NOT NULL,
-  `refund_policy` JSON NOT NULL,
-  `custom_fields` JSON NOT NULL,
-  `law_refs` JSON NOT NULL,
-  PRIMARY KEY (`template_id`),
-  UNIQUE KEY `uk_industry_template_01` (`industry_id`, `version`),
-  CONSTRAINT `chk_industry_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED')),
-  CONSTRAINT `chk_industry_template_02` CHECK (status <> 'APPROVED' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
-  CONSTRAINT `chk_industry_template_03` CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
+  CONSTRAINT `chk_user_account_02` CHECK (role IN ('BANK_ADMIN','PLATFORM','MERCHANT')),
+  CONSTRAINT `chk_user_account_03` CHECK ((role='BANK_ADMIN' AND platform_id IS NULL AND merchant_id IS NULL) OR (role='PLATFORM' AND platform_id IS NOT NULL AND merchant_id IS NULL) OR (role='MERCHANT' AND platform_id IS NULL AND merchant_id IS NOT NULL))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_settlement_db`.`platform` (
@@ -265,29 +233,8 @@ CREATE TABLE `bank_settlement_db`.`platform` (
   `status` VARCHAR(20) NOT NULL,
   `created_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`platform_id`),
-  UNIQUE KEY `uk_platform_01` (`platform_code`),
+  UNIQUE KEY `uk_platform_01` (platform_code),
   CONSTRAINT `chk_platform_01` CHECK (status IN ('DRAFT','ACTIVE','SUSPENDED'))
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
-
-CREATE TABLE `bank_settlement_db`.`platform_template` (
-  `platform_template_id` BIGINT NOT NULL AUTO_INCREMENT,
-  `platform_id` BIGINT NOT NULL,
-  `industry_template_id` BIGINT NOT NULL,
-  `version` VARCHAR(64) NOT NULL,
-  `status` VARCHAR(20) NOT NULL,
-  `override_fields` JSON NOT NULL,
-  `final_fields` JSON NOT NULL,
-  `hold_policy` JSON NOT NULL,
-  `approved_by` BIGINT NULL,
-  `approved_at` DATETIME(3) NULL,
-  `rejection_reason` VARCHAR(500) NULL,
-  `created_at` DATETIME(3) NOT NULL,
-  PRIMARY KEY (`platform_template_id`),
-  UNIQUE KEY `uk_platform_template_01` (`platform_id`, `version`),
-  UNIQUE KEY `uk_platform_template_02` (`platform_id`, `platform_template_id`),
-  CONSTRAINT `chk_platform_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED')),
-  CONSTRAINT `chk_platform_template_02` CHECK (status <> 'APPROVED' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
-  CONSTRAINT `chk_platform_template_03` CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_settlement_db`.`merchant` (
@@ -300,9 +247,9 @@ CREATE TABLE `bank_settlement_db`.`merchant` (
   `status` VARCHAR(20) NOT NULL,
   `created_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`merchant_id`),
-  UNIQUE KEY `uk_merchant_01` (`platform_id`, `external_merchant_id`),
-  UNIQUE KEY `uk_merchant_02` (`platform_id`, `merchant_id`),
-  UNIQUE KEY `uk_merchant_03` (`platform_id`, `merchant_code`),
+  UNIQUE KEY `uk_merchant_01` (platform_id,external_merchant_id),
+  UNIQUE KEY `uk_merchant_02` (platform_id,merchant_id),
+  UNIQUE KEY `uk_merchant_03` (platform_id,merchant_code),
   CONSTRAINT `chk_merchant_01` CHECK (status IN ('DRAFT','ACTIVE','SUSPENDED'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
@@ -329,7 +276,7 @@ CREATE TABLE `bank_settlement_db`.`settlement_account` (
 CREATE TABLE `bank_settlement_db`.`platform_merchant_contract` (
   `contract_id` BIGINT NOT NULL AUTO_INCREMENT,
   `platform_id` BIGINT NOT NULL,
-  `platform_template_id` BIGINT NOT NULL,
+  `platform_template_id` BIGINT NULL,
   `contract_version` VARCHAR(64) NOT NULL,
   `file_ref` VARCHAR(512) NOT NULL,
   `source_text` LONGTEXT NOT NULL,
@@ -344,15 +291,15 @@ CREATE TABLE `bank_settlement_db`.`platform_merchant_contract` (
   `reviewed_at` DATETIME(3) NULL,
   `created_at` DATETIME(3) NOT NULL,
   `merchant_id` BIGINT NULL,
-  `scope_merchant_key` BIGINT GENERATED ALWAYS AS (IFNULL(`merchant_id`, 0)) STORED NOT NULL,
+  `scope_merchant_key` BIGINT GENERATED ALWAYS AS (IFNULL(merchant_id,0)) STORED NOT NULL,
   `status` VARCHAR(20) NOT NULL,
   `effective_from` DATE NOT NULL,
   `effective_to` DATE NULL,
   `fee_bps` INT UNSIGNED NULL,
   `terms` JSON NULL,
   PRIMARY KEY (`contract_id`),
-  UNIQUE KEY `uk_platform_merchant_contract_01` (`platform_id`, `scope_merchant_key`, `contract_version`),
-  KEY `idx_platform_merchant_contract_01` (`platform_id`, `scope_merchant_key`, `status`, `effective_from`),
+  UNIQUE KEY `uk_platform_merchant_contract_01` (platform_id,scope_merchant_key,contract_version),
+  KEY `idx_platform_merchant_contract_01` (platform_id,scope_merchant_key,status,effective_from),
   CONSTRAINT `chk_platform_merchant_contract_01` CHECK (effective_to IS NULL OR effective_to > effective_from),
   CONSTRAINT `chk_platform_merchant_contract_02` CHECK (fee_bps<=10000),
   CONSTRAINT `chk_platform_merchant_contract_03` CHECK (status <> 'APPROVED' OR (reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND terms IS NOT NULL AND fee_bps IS NOT NULL)),
@@ -363,10 +310,6 @@ CREATE TABLE `bank_settlement_db`.`platform_merchant_contract` (
 CREATE TABLE `bank_analytics_db`.`analytics_payment` (
   `payment_record_id` BIGINT NOT NULL,
   `industry` VARCHAR(32) NULL,
-  `age_group` VARCHAR(16) NULL,
-  `gender` VARCHAR(16) NULL,
-  `residence_region` VARCHAR(64) NULL,
-  `customer_ref` VARCHAR(128) NULL,
   `source_lineage` JSON NULL,
   `source_revision` INT UNSIGNED NOT NULL,
   `loaded_at` DATETIME(3) NOT NULL,
@@ -379,6 +322,19 @@ CREATE TABLE `bank_analytics_db`.`analytics_payment` (
   `cancel_amount` DECIMAL(19,0) NOT NULL,
   `payment_status` VARCHAR(20) NOT NULL,
   `payment_method` VARCHAR(32) NULL,
+  `card_issuer` VARCHAR(32) NULL,
+  `card_acquirer` VARCHAR(32) NULL,
+  `card_type` VARCHAR(16) NULL,
+  `card_owner_type` VARCHAR(16) NULL,
+  `installment_months` INT UNSIGNED NULL,
+  `is_interest_free` TINYINT(1) NULL,
+  `interest_payer` VARCHAR(32) NULL,
+  `card_amount_krw` DECIMAL(19,0) NULL,
+  `use_card_point` TINYINT(1) NULL,
+  `easy_pay_provider` VARCHAR(32) NULL,
+  `easy_pay_funding_type` VARCHAR(16) NULL,
+  `easy_pay_amount_krw` DECIMAL(19,0) NULL,
+  `easy_pay_discount_amount_krw` DECIMAL(19,0) NULL,
   `payment_at` DATETIME(3) NOT NULL,
   `canceled_at` DATETIME(3) NULL,
   `payment_date` DATE NOT NULL,
@@ -387,8 +343,8 @@ CREATE TABLE `bank_analytics_db`.`analytics_payment` (
   `source_dataset_id` VARCHAR(128) NULL,
   `order_revision` INT UNSIGNED NULL,
   PRIMARY KEY (`payment_record_id`),
-  UNIQUE KEY `uk_analytics_payment_01` (`pg_id`, `payment_id`),
-  KEY `idx_analytics_payment_01` (`platform_id`, `merchant_id`, `payment_date`),
+  UNIQUE KEY `uk_analytics_payment_01` (pg_id,payment_id),
+  KEY `idx_analytics_payment_01` (platform_id,merchant_id,payment_date),
   CONSTRAINT `chk_analytics_payment_01` CHECK (is_synthetic IN (0,1))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
@@ -414,7 +370,7 @@ CREATE TABLE `bank_analytics_db`.`analytics_settlement` (
   `approval_mode` VARCHAR(16) NOT NULL,
   `loaded_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`analytics_settlement_id`),
-  UNIQUE KEY `uk_analytics_settlement_01` (`payout_id`)
+  UNIQUE KEY `uk_analytics_settlement_01` (payout_id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_analytics_db`.`analytics_deposit` (
@@ -437,8 +393,8 @@ CREATE TABLE `bank_analytics_db`.`analytics_deposit` (
   `available_amount` DECIMAL(19,0) NULL,
   `loaded_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`analytics_deposit_id`),
-  UNIQUE KEY `uk_analytics_deposit_01` (`deposit_id`),
-  UNIQUE KEY `uk_analytics_deposit_02` (`bank_transaction_ref`)
+  UNIQUE KEY `uk_analytics_deposit_01` (deposit_id),
+  UNIQUE KEY `uk_analytics_deposit_02` (bank_transaction_ref)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_analytics_db`.`analytics_merchant_daily` (
@@ -452,7 +408,6 @@ CREATE TABLE `bank_analytics_db`.`analytics_merchant_daily` (
   `cancel_amount` DECIMAL(19,0) NOT NULL,
   `cancel_count` BIGINT NOT NULL,
   `net_sales` DECIMAL(19,0) NOT NULL,
-  `unique_customer_count` BIGINT NULL,
   `merchant_paid_amount` DECIMAL(19,0) NOT NULL,
   `platform_fee_amount` DECIMAL(19,0) NULL,
   `outstanding_amount` DECIMAL(19,0) NULL,
@@ -461,7 +416,7 @@ CREATE TABLE `bank_analytics_db`.`analytics_merchant_daily` (
   `exception_count` BIGINT NULL,
   `loaded_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`analytics_daily_id`),
-  UNIQUE KEY `uk_analytics_merchant_daily_01` (`platform_id`, `merchant_id`, `stat_date`)
+  UNIQUE KEY `uk_analytics_merchant_daily_01` (platform_id,merchant_id,stat_date)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_analytics_db`.`analytics_enterprise_report` (
@@ -482,8 +437,8 @@ CREATE TABLE `bank_analytics_db`.`analytics_enterprise_report` (
   `generated_at` DATETIME(3) NOT NULL,
   `generation_key` CHAR(64) NOT NULL,
   PRIMARY KEY (`report_id`),
-  UNIQUE KEY `uk_analytics_enterprise_report_01` (`generation_key`),
-  KEY `idx_analytics_enterprise_report_01` (`platform_id`, `merchant_id`, `generated_at`),
+  UNIQUE KEY `uk_analytics_enterprise_report_01` (generation_key),
+  KEY `idx_analytics_enterprise_report_01` (platform_id,merchant_id,generated_at),
   CONSTRAINT `chk_analytics_enterprise_report_01` CHECK (analysis_end_date>=analysis_start_date)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
@@ -502,8 +457,8 @@ CREATE TABLE `bank_interface_db`.`interface_platform` (
   `payout_day_unit` VARCHAR(16) NOT NULL,
   `weekly_terms` JSON NULL,
   PRIMARY KEY (`platform_id`),
-  UNIQUE KEY `uk_interface_platform_01` (`pg_id`, `pg_merchant_id`),
-  UNIQUE KEY `uk_interface_platform_02` (`fund_account_id`),
+  UNIQUE KEY `uk_interface_platform_01` (pg_id,pg_merchant_id),
+  UNIQUE KEY `uk_interface_platform_02` (fund_account_id),
   CONSTRAINT `chk_interface_platform_01` CHECK (status IN ('DRAFT','ACTIVE','SUSPENDED')),
   CONSTRAINT `chk_interface_platform_02` CHECK (payout_day_unit IN ('CALENDAR_DAY','BUSINESS_DAY','WEEKLY')),
   CONSTRAINT `chk_interface_platform_03` CHECK (status<>'ACTIVE' OR fund_account_id IS NOT NULL),
@@ -525,8 +480,8 @@ CREATE TABLE `bank_interface_db`.`interface_message` (
   `created_at` DATETIME(3) NOT NULL,
   `processed_at` DATETIME(3) NULL,
   PRIMARY KEY (`message_id`),
-  UNIQUE KEY `uk_interface_message_01` (`direction`, `peer_type`, `peer_id`, `message_type`, `external_id`),
-  KEY `idx_interface_message_01` (`status`, `created_at`),
+  UNIQUE KEY `uk_interface_message_01` (direction,peer_type,peer_id,message_type,external_id),
+  KEY `idx_interface_message_01` (status,created_at),
   CONSTRAINT `chk_interface_message_01` CHECK (direction IN ('IN','OUT')),
   CONSTRAINT `chk_interface_message_02` CHECK (peer_type IN ('PG','PLATFORM'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -552,7 +507,7 @@ CREATE TABLE `bank_interface_db`.`interface_platform_order` (
   `ordered_at` DATETIME(3) NOT NULL,
   `cancel_status` VARCHAR(24) NOT NULL DEFAULT 'NONE',
   PRIMARY KEY (`order_record_id`),
-  UNIQUE KEY `uk_interface_platform_order_01` (`platform_id`, `order_id`),
+  UNIQUE KEY `uk_interface_platform_order_01` (platform_id,order_id),
   CONSTRAINT `chk_interface_platform_order_01` CHECK (hold_status IN ('CLEAR','HELD')),
   CONSTRAINT `chk_interface_platform_order_02` CHECK (order_amount_krw>0),
   CONSTRAINT `chk_interface_platform_order_03` CHECK (canceled_amount_krw IN (0,order_amount_krw)),
@@ -581,8 +536,8 @@ CREATE TABLE `bank_interface_db`.`interface_pg_payment` (
   `deposit_id` BIGINT NULL,
   `allocated_amount` DECIMAL(19,0) NULL,
   PRIMARY KEY (`payment_record_id`),
-  UNIQUE KEY `uk_interface_pg_payment_01` (`pg_id`, `payment_id`),
-  KEY `idx_interface_pg_payment_01` (`platform_id`, `order_id`),
+  UNIQUE KEY `uk_interface_pg_payment_01` (pg_id,payment_id),
+  KEY `idx_interface_pg_payment_01` (platform_id,order_id),
   CONSTRAINT `chk_interface_pg_payment_01` CHECK (amount_krw>0),
   CONSTRAINT `chk_interface_pg_payment_02` CHECK (cancel_amount_krw IN (0,amount_krw)),
   CONSTRAINT `chk_interface_pg_payment_03` CHECK ((deposit_id IS NULL AND allocated_amount IS NULL) OR (deposit_id IS NOT NULL AND allocated_amount IS NOT NULL AND allocated_amount=amount_krw)),
@@ -603,8 +558,8 @@ CREATE TABLE `bank_interface_db`.`interface_pg_batch` (
   `declared_count` INT UNSIGNED NOT NULL,
   `declared_amount` DECIMAL(19,0) NOT NULL,
   PRIMARY KEY (`batch_record_id`),
-  UNIQUE KEY `uk_interface_pg_batch_01` (`pg_id`, `batch_id`),
-  UNIQUE KEY `uk_interface_pg_batch_02` (`message_id`),
+  UNIQUE KEY `uk_interface_pg_batch_01` (pg_id,batch_id),
+  UNIQUE KEY `uk_interface_pg_batch_02` (message_id),
   CONSTRAINT `chk_interface_pg_batch_01` CHECK (declared_count>0 AND declared_amount>0)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
@@ -615,8 +570,16 @@ CREATE TABLE `bank_interface_db`.`interface_pg_batch_item` (
   `statement_amount` DECIMAL(19,0) NOT NULL,
   `statement_fee` DECIMAL(19,0) NOT NULL,
   PRIMARY KEY (`batch_item_id`),
-  UNIQUE KEY `uk_interface_pg_batch_item_01` (`batch_record_id`, `payment_id`),
+  UNIQUE KEY `uk_interface_pg_batch_item_01` (batch_record_id,payment_id),
   CONSTRAINT `chk_interface_pg_batch_item_01` CHECK (statement_amount>0)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_interface_db`.`interface_import_checkpoint` (
+  `stream_type` VARCHAR(32) NOT NULL,
+  `last_source_id` BIGINT NOT NULL,
+  `updated_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`stream_type`),
+  CONSTRAINT `chk_interface_import_checkpoint_01` CHECK (stream_type IN ('PLATFORM_ORDER','PG_PAYMENT') AND last_source_id >= 0)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 -- 04-core-tables.sql
@@ -624,14 +587,15 @@ CREATE TABLE `bank_core_db`.`core_account` (
   `account_id` BIGINT NOT NULL AUTO_INCREMENT,
   `owner_type` VARCHAR(20) NOT NULL,
   `owner_ref` VARCHAR(64) NOT NULL,
-  `account_number` VARCHAR(64) NOT NULL,
+  `account_number` VARBINARY(512) NOT NULL,
+  `account_number_hmac` BINARY(32) NOT NULL,
   `balance` DECIMAL(19,0) NOT NULL,
   `held_balance` DECIMAL(19,0) NOT NULL,
   `status` VARCHAR(16) NOT NULL,
   `updated_at` DATETIME(3) NOT NULL,
   `holder_name` VARCHAR(100) NOT NULL,
   PRIMARY KEY (`account_id`),
-  UNIQUE KEY `uk_core_account_01` (`account_number`),
+  UNIQUE KEY `uk_core_account_01` (account_number_hmac),
   CONSTRAINT `chk_core_account_01` CHECK (held_balance>=0 AND (owner_type='EXTERNAL_CLEARING' OR balance>=held_balance)),
   CONSTRAINT `chk_core_account_02` CHECK (status IN ('ACTIVE','FROZEN','CLOSED'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -653,8 +617,8 @@ CREATE TABLE `bank_core_db`.`core_deposit` (
   `manifest_message_id` BIGINT NULL,
   `reconciliation_status` VARCHAR(16) NOT NULL,
   PRIMARY KEY (`deposit_id`),
-  UNIQUE KEY `uk_core_deposit_01` (`bank_transaction_ref`),
-  KEY `idx_core_deposit_01` (`pg_id`, `external_deposit_id`),
+  UNIQUE KEY `uk_core_deposit_01` (bank_transaction_ref),
+  KEY `idx_core_deposit_01` (pg_id,external_deposit_id),
   CONSTRAINT `chk_core_deposit_01` CHECK (amount>0 AND reserved_amount>=0 AND paid_amount>=0 AND returned_amount>=0 AND reserved_amount+paid_amount+returned_amount<=amount),
   CONSTRAINT `chk_core_deposit_02` CHECK (account_id<>counter_account_id),
   CONSTRAINT `chk_core_deposit_03` CHECK (deposit_status<>'SUCCEEDED' OR deposited_at IS NOT NULL),
@@ -694,7 +658,7 @@ CREATE TABLE `bank_core_db`.`core_refund` (
   `completed_at` DATETIME(3) NULL,
   `payment_record_id` BIGINT NOT NULL,
   PRIMARY KEY (`refund_id`),
-  UNIQUE KEY `uk_core_refund_01` (`payment_record_id`),
+  UNIQUE KEY `uk_core_refund_01` (payment_record_id),
   CONSTRAINT `chk_core_refund_01` CHECK (amount>0 AND from_account_id<>to_account_id),
   CONSTRAINT `chk_core_refund_02` CHECK (status<>'SUCCEEDED' OR completed_at IS NOT NULL),
   CONSTRAINT `chk_core_refund_03` CHECK (status IN ('PENDING','SUCCEEDED','FAILED'))
@@ -711,9 +675,9 @@ CREATE TABLE `bank_core_db`.`core_ledger_entry` (
   `balance_after` DECIMAL(19,0) NOT NULL,
   `occurred_at` DATETIME(3) NOT NULL,
   PRIMARY KEY (`entry_id`),
-  UNIQUE KEY `uk_core_ledger_entry_01` (`deposit_id`, `entry_side`),
-  UNIQUE KEY `uk_core_ledger_entry_02` (`transfer_payout_id`, `entry_side`),
-  UNIQUE KEY `uk_core_ledger_entry_03` (`refund_id`, `entry_side`),
+  UNIQUE KEY `uk_core_ledger_entry_01` (deposit_id,entry_side),
+  UNIQUE KEY `uk_core_ledger_entry_02` (transfer_payout_id,entry_side),
+  UNIQUE KEY `uk_core_ledger_entry_03` (refund_id,entry_side),
   CONSTRAINT `chk_core_ledger_entry_01` CHECK ((deposit_id IS NOT NULL)+(transfer_payout_id IS NOT NULL)+(refund_id IS NOT NULL)=1),
   CONSTRAINT `chk_core_ledger_entry_02` CHECK (amount>0),
   CONSTRAINT `chk_core_ledger_entry_03` CHECK (entry_side IN ('DEBIT','CREDIT'))
@@ -828,14 +792,6 @@ ALTER TABLE `bank_settlement_db`.`settlement_event`
   ADD CONSTRAINT `fk_settlement_event_086d1c78` FOREIGN KEY (`actor_id`)
   REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
 
-ALTER TABLE `bank_settlement_db`.`industry_template`
-  ADD CONSTRAINT `fk_industry_template_7137144e` FOREIGN KEY (`industry_id`)
-  REFERENCES `bank_settlement_db`.`industry` (`industry_id`);
-
-ALTER TABLE `bank_settlement_db`.`industry_template`
-  ADD CONSTRAINT `fk_industry_template_485ae95d` FOREIGN KEY (`approved_by`)
-  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
-
 ALTER TABLE `bank_settlement_db`.`platform`
   ADD CONSTRAINT `fk_platform_7137144e` FOREIGN KEY (`industry_id`)
   REFERENCES `bank_settlement_db`.`industry` (`industry_id`);
@@ -843,18 +799,6 @@ ALTER TABLE `bank_settlement_db`.`platform`
 ALTER TABLE `bank_settlement_db`.`platform`
   ADD CONSTRAINT `fk_platform_3283e6e3` FOREIGN KEY (`settlement_account_id`)
   REFERENCES `bank_settlement_db`.`settlement_account` (`account_id`);
-
-ALTER TABLE `bank_settlement_db`.`platform_template`
-  ADD CONSTRAINT `fk_platform_template_ec800bc4` FOREIGN KEY (`platform_id`)
-  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
-
-ALTER TABLE `bank_settlement_db`.`platform_template`
-  ADD CONSTRAINT `fk_platform_template_b3b07cd2` FOREIGN KEY (`industry_template_id`)
-  REFERENCES `bank_settlement_db`.`industry_template` (`template_id`);
-
-ALTER TABLE `bank_settlement_db`.`platform_template`
-  ADD CONSTRAINT `fk_platform_template_485ae95d` FOREIGN KEY (`approved_by`)
-  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
 
 ALTER TABLE `bank_settlement_db`.`merchant`
   ADD CONSTRAINT `fk_merchant_ec800bc4` FOREIGN KEY (`platform_id`)
@@ -881,10 +825,6 @@ ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
   REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
 
 ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
-  ADD CONSTRAINT `fk_platform_merchant_contract_e63475bc` FOREIGN KEY (`platform_template_id`)
-  REFERENCES `bank_settlement_db`.`platform_template` (`platform_template_id`);
-
-ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
   ADD CONSTRAINT `fk_platform_merchant_contract_4788a9f7` FOREIGN KEY (`reviewed_by`)
   REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
 
@@ -895,10 +835,6 @@ ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
 ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
   ADD CONSTRAINT `fk_platform_merchant_contract_c2771c7c` FOREIGN KEY (`platform_id`, `merchant_id`)
   REFERENCES `bank_settlement_db`.`merchant` (`platform_id`, `merchant_id`);
-
-ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
-  ADD CONSTRAINT `fk_platform_merchant_contract_128ccb9f` FOREIGN KEY (`platform_id`, `platform_template_id`)
-  REFERENCES `bank_settlement_db`.`platform_template` (`platform_id`, `platform_template_id`);
 
 ALTER TABLE `bank_analytics_db`.`analytics_settlement`
   ADD CONSTRAINT `fk_analytics_settlement_0fd05a83` FOREIGN KEY (`payment_record_id`)
@@ -995,3 +931,12 @@ ALTER TABLE `bank_core_db`.`core_ledger_entry`
 ALTER TABLE `bank_core_db`.`core_ledger_entry`
   ADD CONSTRAINT `fk_core_ledger_entry_0032efa3` FOREIGN KEY (`account_id`)
   REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_settlement_db`.`user_account`
+  ADD CONSTRAINT `fk_user_account_platform` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`user_account`
+  ADD CONSTRAINT `fk_user_account_merchant` FOREIGN KEY (`merchant_id`)
+  REFERENCES `bank_settlement_db`.`merchant` (`merchant_id`);
+
