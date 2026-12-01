@@ -1,7 +1,5 @@
 -- bank MySQL 8.4 초기화 SQL: 데이터베이스 → 테이블 → 외래키 순서.
 -- 새 개발용 데이터 볼륨에 1회 실행. 기존 DB 마이그레이션용 아님.
--- law, industry_template, platform_template은 기존 합의대로 담당자 별도 관리.
--- 템플릿 참조 FK 2개는 해당 테이블 통합 후 추가.
 
 SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
 SET time_zone = '+00:00';
@@ -208,6 +206,43 @@ CREATE TABLE `bank_settlement_db`.`industry` (
   CONSTRAINT `chk_industry_01` CHECK (is_active IN (0,1))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
+CREATE TABLE `bank_settlement_db`.`law` (
+  `law_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `category` VARCHAR(32) NOT NULL,
+  `law_type` VARCHAR(32) NOT NULL,
+  `law_name` VARCHAR(255) NOT NULL,
+  `provision` VARCHAR(255) NOT NULL,
+  `version_label` VARCHAR(128) NOT NULL,
+  `effective_from` DATE NOT NULL,
+  `source_text` LONGTEXT NOT NULL,
+  `source_url` VARCHAR(2048) NOT NULL,
+  `verified_at` DATE NULL,
+  PRIMARY KEY (`law_id`),
+  UNIQUE KEY `uk_law_01` (category,law_type,law_name,provision,version_label)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`industry_template` (
+  `template_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `industry_id` BIGINT NOT NULL,
+  `version` VARCHAR(64) NOT NULL,
+  `status` VARCHAR(20) NOT NULL,
+  `approved_by` BIGINT NULL,
+  `approved_at` DATETIME(3) NULL,
+  `rejection_reason` VARCHAR(500) NULL,
+  `recipients` JSON NOT NULL,
+  `fee_policy` JSON NOT NULL,
+  `confirm_rule` JSON NOT NULL,
+  `settlement_cycle` JSON NOT NULL,
+  `refund_policy` JSON NOT NULL,
+  `custom_fields` JSON NOT NULL,
+  `law_refs` JSON NOT NULL,
+  PRIMARY KEY (`template_id`),
+  UNIQUE KEY `uk_industry_template_01` (industry_id,version),
+  CONSTRAINT `chk_industry_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED')),
+  CONSTRAINT `chk_industry_template_02` CHECK (status <> 'APPROVED' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
+  CONSTRAINT `chk_industry_template_03` CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
 CREATE TABLE `bank_settlement_db`.`user_account` (
   `user_id` BIGINT NOT NULL AUTO_INCREMENT,
   `username` VARCHAR(64) NOT NULL,
@@ -235,6 +270,27 @@ CREATE TABLE `bank_settlement_db`.`platform` (
   PRIMARY KEY (`platform_id`),
   UNIQUE KEY `uk_platform_01` (platform_code),
   CONSTRAINT `chk_platform_01` CHECK (status IN ('DRAFT','ACTIVE','SUSPENDED'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`platform_template` (
+  `platform_template_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `platform_id` BIGINT NOT NULL,
+  `industry_template_id` BIGINT NOT NULL,
+  `version` VARCHAR(64) NOT NULL,
+  `status` VARCHAR(20) NOT NULL,
+  `override_fields` JSON NOT NULL,
+  `final_fields` JSON NOT NULL,
+  `hold_policy` JSON NOT NULL,
+  `approved_by` BIGINT NULL,
+  `approved_at` DATETIME(3) NULL,
+  `rejection_reason` VARCHAR(500) NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`platform_template_id`),
+  UNIQUE KEY `uk_platform_template_01` (platform_id,version),
+  UNIQUE KEY `uk_platform_template_02` (platform_id,platform_template_id),
+  CONSTRAINT `chk_platform_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED')),
+  CONSTRAINT `chk_platform_template_02` CHECK (status <> 'APPROVED' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
+  CONSTRAINT `chk_platform_template_03` CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_settlement_db`.`merchant` (
@@ -836,6 +892,26 @@ ALTER TABLE `bank_settlement_db`.`platform`
   ADD CONSTRAINT `fk_platform_3283e6e3` FOREIGN KEY (`settlement_account_id`)
   REFERENCES `bank_settlement_db`.`settlement_account` (`account_id`);
 
+ALTER TABLE `bank_settlement_db`.`industry_template`
+  ADD CONSTRAINT `fk_industry_template_industry` FOREIGN KEY (`industry_id`)
+  REFERENCES `bank_settlement_db`.`industry` (`industry_id`);
+
+ALTER TABLE `bank_settlement_db`.`industry_template`
+  ADD CONSTRAINT `fk_industry_template_approved_by` FOREIGN KEY (`approved_by`)
+  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_template`
+  ADD CONSTRAINT `fk_platform_template_platform` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_template`
+  ADD CONSTRAINT `fk_platform_template_industry_template` FOREIGN KEY (`industry_template_id`)
+  REFERENCES `bank_settlement_db`.`industry_template` (`template_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_template`
+  ADD CONSTRAINT `fk_platform_template_approved_by` FOREIGN KEY (`approved_by`)
+  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
+
 ALTER TABLE `bank_settlement_db`.`merchant`
   ADD CONSTRAINT `fk_merchant_ec800bc4` FOREIGN KEY (`platform_id`)
   REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
@@ -859,6 +935,10 @@ ALTER TABLE `bank_settlement_db`.`settlement_account`
 ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
   ADD CONSTRAINT `fk_platform_merchant_contract_ec800bc4` FOREIGN KEY (`platform_id`)
   REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
+  ADD CONSTRAINT `fk_platform_merchant_contract_platform_template` FOREIGN KEY (`platform_id`, `platform_template_id`)
+  REFERENCES `bank_settlement_db`.`platform_template` (`platform_id`, `platform_template_id`);
 
 ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
   ADD CONSTRAINT `fk_platform_merchant_contract_4788a9f7` FOREIGN KEY (`reviewed_by`)
