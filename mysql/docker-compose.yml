@@ -8,9 +8,7 @@ services:
       - "127.0.0.1:3307:3306"
     volumes:
       - bank_mysql_data:/var/lib/mysql
-      - ./init/bank/01_schema_bank_db.sql:/docker-entrypoint-initdb.d/01_schema_bank_db.sql:ro
-      - ./init/bank/02_seed_bank_db.sql:/docker-entrypoint-initdb.d/02_seed_bank_db.sql:ro
-      - ./init/bank/03_seed_contract_bank_db.sql:/docker-entrypoint-initdb.d/03_seed_contract_bank_db.sql:ro
+      - ./init/bank:/docker-entrypoint-initdb.d:ro
     restart: unless-stopped
 
   pg-db:
@@ -22,9 +20,7 @@ services:
       - "127.0.0.1:3308:3306"
     volumes:
       - pg_mysql_data:/var/lib/mysql
-      - ./init/pg/01_schema_pg_db.sql:/docker-entrypoint-initdb.d/01_schema_pg_db.sql:ro
-      - ./init/pg/02_seed_pg_db.sql:/docker-entrypoint-initdb.d/02_seed_pg_db.sql:ro
-      - ./init/pg/03_source_pg_transactions.sql:/docker-entrypoint-initdb.d/03_source_pg_transactions.sql:ro
+      - ./init/pg:/docker-entrypoint-initdb.d:ro
     restart: unless-stopped
 
   platform-db:
@@ -36,9 +32,7 @@ services:
       - "127.0.0.1:3309:3306"
     volumes:
       - platform_mysql_data:/var/lib/mysql
-      - ./init/platform/01_schema_platform_db.sql:/docker-entrypoint-initdb.d/01_schema_platform_db.sql:ro
-      - ./init/platform/02_seed_platform_db.sql:/docker-entrypoint-initdb.d/02_seed_platform_db.sql:ro
-      - ./init/platform/03_source_platform_trades.sql:/docker-entrypoint-initdb.d/03_source_platform_trades.sql:ro
+      - ./init/platform:/docker-entrypoint-initdb.d:ro
     restart: unless-stopped
 
 volumes:
