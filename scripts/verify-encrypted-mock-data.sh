@@ -4,13 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-seed_dir=$(cd "${1:?암호화 목데이터 SQL 폴더를 첫 번째 인자로 지정하세요.}" && pwd)
-# 최종본은 은행 스키마를 이미 분리하고 암호화된 계좌 컬럼을 포함한다.
+# 검증 SQL 폴더는 선택 사항이다. 초기화에 쓰는 원천은 dev의 버전 관리 파일이다.
+verify_dir=${WOORIDURI_FINAL_VERIFY_DIR:-}
 final_groups=(bank pg platform)
-for group in "${final_groups[@]}"; do
-    test -r "$seed_dir/04_verify_${group}_db.sql"
-done
-mode=${2:-}
+mode=${1:-}
 case "$mode" in
     ""|--pg-import|--settlement-flow|--refund-flow|--paid-cancel-flow|--core-tests) ;;
     *) echo "지원하지 않는 검증 옵션: $mode" >&2; exit 2 ;;
@@ -31,7 +28,7 @@ if [[ -n "$mode" ]]; then
     fi
     network_args=(-p 127.0.0.1::3306)
 fi
-docker run --detach --rm "${network_args[@]}" --name "$container" --mount "type=bind,src=$seed_dir,dst=/wooriduri-final-mock,readonly" -e MYSQL_ROOT_PASSWORD mysql:8.4 >/dev/null
+docker run --detach --rm "${network_args[@]}" --name "$container" -e MYSQL_ROOT_PASSWORD mysql:8.4 >/dev/null
 trap 'docker stop "$container" >/dev/null' EXIT
 
 load() {
@@ -44,20 +41,17 @@ for attempt in $(seq 1 60); do
     sleep 1
 done
 
-# Compose와 같은 초기화 파일을 실행하고, 팀 패키지 검증 후 앱 전용 SQL을 적용한다.
+# Compose와 같은 스키마 → 시드 → 원천 파일 순서로 적재한다.
 for group in "${final_groups[@]}"; do
-    # 초기화 래퍼가 보는 경로에 최종 파일을 읽기 전용으로 연결한 컨테이너에서 실행한다.
-    docker exec -i "$container" bash -ec '
-        docker_process_sql() { MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot; }
-        source /dev/stdin
-    ' < "mysql/init/$group/00-final-mock.sh"
-done
-for group in "${final_groups[@]}"; do
-    # 패키지 검증은 SQL 오류 대신 결과의 마지막 열에 FAIL을 기록한다.
-    verification=$(load < "$seed_dir/04_verify_${group}_db.sql")
-    if printf '%s\n' "$verification" | awk -F '\t' '$NF == "FAIL" { found = 1 } END { exit !found }'; then
-        echo "최종 목데이터 검증 실패: $group" >&2
-        exit 1
+    for sql in mysql/init/"$group"/0[123]_*.sql; do
+        load < "$sql"
+    done
+    if [[ -n "$verify_dir" ]]; then
+        verification=$(load < "$verify_dir/04_verify_${group}_db.sql")
+        if printf '%s\n' "$verification" | awk -F '\t' '$NF == "FAIL" { found = 1 } END { exit !found }'; then
+            echo "최종 목데이터 검증 실패: $group" >&2
+            exit 1
+        fi
     fi
 done
 for sql in mysql/migrations/*.sql mysql/init/{pg,platform}/01-refund-reply-inbox.sql; do
