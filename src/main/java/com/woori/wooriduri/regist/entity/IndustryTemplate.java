@@ -1,5 +1,5 @@
 /**
- * 담당자: kimsua
+ * 담당자: 김수아
  * 날짜: 2026-11-26
  * 기능: 업종별 등록 템플릿과 승인 상태를 매핑합니다.
  */
@@ -9,9 +9,6 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.NoArgsConstructor;
-
-import org.hibernate.annotations.JdbcTypeCode;
-import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
 
@@ -45,37 +42,30 @@ public class IndustryTemplate {
     @Column(name = "rejection_reason", length = 500)
     private String rejectionReason;
 
-    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "recipients", nullable = false,
             columnDefinition = "JSON")
     private String recipients;
 
-    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "fee_policy", nullable = false,
             columnDefinition = "JSON")
     private String feePolicy;
 
-    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "confirm_rule", nullable = false,
             columnDefinition = "JSON")
     private String confirmRule;
 
-    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "settlement_cycle", nullable = false,
             columnDefinition = "JSON")
     private String settlementCycle;
 
-    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "refund_policy", nullable = false,
             columnDefinition = "JSON")
     private String refundPolicy;
 
-    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "custom_fields", nullable = false,
             columnDefinition = "JSON")
     private String customFields;
 
-    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "law_refs", nullable = false,
             columnDefinition = "JSON")
     private String lawRefs;

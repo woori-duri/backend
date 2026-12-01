@@ -37,15 +37,16 @@ tasks.named('test') {
 	useJUnitPlatform()
 }
 
-// 명시적으로 실행할 때만 실제 Gemini API를 호출합니다. DB에는 저장하지 않습니다.
-tasks.register('geminiLiveTest', Test) {
+// 명시적으로 실행할 때만 실제 Claude API를 호출합니다. DB에는 저장하지 않습니다.
+tasks.register('claudeLiveTest', Test) {
 	group = 'verification'
-	description = 'Checks Gemini connectivity and template structured output without a database.'
+	description = 'Checks Claude connectivity and template structured output without a database.'
 	testClassesDirs = sourceSets.test.output.classesDirs
 	classpath = sourceSets.test.runtimeClasspath
 	useJUnitPlatform {
-		includeTags 'gemini-live'
+		includeTags 'claude-live'
 	}
-	systemProperty 'regist.gemini.live', 'true'
+	systemProperty 'regist.claude.live', 'true'
 	outputs.upToDateWhen { false }
 }
+

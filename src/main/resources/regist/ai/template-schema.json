@@ -67,25 +67,33 @@
         },
         "option_details": {
           "type": "array",
+          "minItems": 1,
           "items": {
             "type": "object",
             "properties": {
               "code": {
                 "type": "string",
+                "enum": [
+                  "MERCHANT",
+                  "PLATFORM"
+                ],
                 "maxLength": 64
               },
               "label": {
                 "type": "string"
               },
               "execution_owner_type": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "enum": [
-                  "MERCHANT",
-                  "PLATFORM",
-                  null
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "MERCHANT",
+                      "PLATFORM"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
                 ]
               }
             },
@@ -109,28 +117,40 @@
       "type": "object",
       "properties": {
         "rate": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "maximum": 100
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "min": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "maximum": 100
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "max": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "maximum": 100
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "basis": {
           "type": "object",
@@ -180,29 +200,29 @@
       "type": "object",
       "properties": {
         "source": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "PLATFORM",
-            "PG",
-            null
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "PLATFORM",
+                "PG"
+              ]
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "event": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "maxLength": 32
-        },
-        "delay_days": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "minimum": 0
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "basis": {
           "type": "object",
@@ -243,7 +263,6 @@
       "required": [
         "source",
         "event",
-        "delay_days",
         "basis"
       ],
       "additionalProperties": false
@@ -251,22 +270,78 @@
     "settlement_cycle": {
       "type": "object",
       "properties": {
+        "frequency": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "DAILY",
+                "WEEKLY",
+                "TWICE_MONTHLY",
+                "MONTHLY",
+                "AFTER_EVENT",
+                "CONTRACTUAL"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "payout_weekday": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "MONDAY",
+                "TUESDAY",
+                "WEDNESDAY",
+                "THURSDAY",
+                "FRIDAY",
+                "SATURDAY",
+                "SUNDAY"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "payout_day_of_month": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "payout_days": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "minimum": 0
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "day_type": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "BUSINESS_DAY",
-            "CALENDAR_DAY",
-            null
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "BUSINESS_DAY",
+                "CALENDAR_DAY"
+              ]
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "basis": {
@@ -303,12 +378,28 @@
             "needs_review"
           ],
           "additionalProperties": false
+        },
+        "payout_week_offset": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 52
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
+        "frequency",
+        "payout_weekday",
+        "payout_day_of_month",
         "payout_days",
         "day_type",
-        "basis"
+        "basis",
+        "payout_week_offset"
       ],
       "additionalProperties": false
     },
@@ -316,21 +407,28 @@
       "type": "object",
       "properties": {
         "refund_deadline_days": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "minimum": 0
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "day_type": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "BUSINESS_DAY",
-            "CALENDAR_DAY",
-            null
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "BUSINESS_DAY",
+                "CALENDAR_DAY"
+              ]
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "groups": {
@@ -355,6 +453,28 @@
                     },
                     "condition": {
                       "type": "string"
+                    },
+                    "cancel_timing": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "deduction_rate": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "responsible_party": {
                       "type": "string",
@@ -488,26 +608,36 @@
             "type": "boolean"
           },
           "value": {
-            "type": [
-              "string",
-              "number",
-              "boolean",
-              "object",
-              "null"
-            ],
-            "properties": {
-              "end": {
+            "anyOf": [
+              {
                 "type": "string"
               },
-              "start": {
-                "type": "string"
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "start": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "start",
+                  "end"
+                ],
+                "additionalProperties": false
               }
-            },
-            "required": [
-              "start",
-              "end"
-            ],
-            "additionalProperties": false
+            ]
           },
           "basis": {
             "type": "object",

@@ -1,12 +1,12 @@
 /**
- * 담당자: kimsua
+ * 담당자: 김수아
  * 날짜: 2026-11-26
- * 기능: 등록 기능의 GeminiClientTest 시나리오를 검증합니다.
+ * 기능: 등록 기능의 ClaudeClientTest 시나리오를 검증합니다.
  */
 package com.woori.wooriduri.regist.ai;
 
-import com.woori.wooriduri.regist.client.GeminiClient;
-import com.woori.wooriduri.regist.config.GeminiProperties;
+import com.woori.wooriduri.regist.client.ClaudeClient;
+import com.woori.wooriduri.regist.config.ClaudeProperties;
 import com.woori.wooriduri.regist.exception.GenerationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,22 +21,24 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
-class GeminiClientTest {
+class ClaudeClientTest {
     private MockRestServiceServer server;
-    private GeminiClient client;
-    private GeminiProperties properties;
+    private ClaudeClient client;
+    private ClaudeProperties properties;
     private final ObjectMapper mapper = new ObjectMapper();
     @BeforeEach void setup() {
-        var builder=RestClient.builder().baseUrl("https://gemini.invalid/v1beta");
+        var builder=RestClient.builder().baseUrl("https://claude.invalid");
         server=MockRestServiceServer.bindTo(builder).build();
-        properties=new GeminiProperties(); properties.setApiKey("test-key-never-real");
-        client=new GeminiClient(builder.build(),properties,mapper);
+        properties=new ClaudeProperties(); properties.setApiKey("test-key-never-real");
+        client=new ClaudeClient(builder.build(),properties,mapper);
     }
-    @Test void sendsStructuredRequestAndExtractsJson() {
-        server.expect(requestTo("https://gemini.invalid/v1beta/models/gemini-3.5-flash-lite:generateContent"))
-                .andExpect(method(HttpMethod.POST)).andExpect(header("x-goog-api-key","test-key-never-real"))
-                .andExpect(content().string(org.hamcrest.Matchers.containsString("responseJsonSchema")))
-                .andRespond(withSuccess("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"{\\\"ok\\\":true}\"}]}}]}",MediaType.APPLICATION_JSON));
+    @Test void sendsPromptSchemaWithoutGrammarAndExtractsJson() {
+        server.expect(requestTo("https://claude.invalid/v1/messages"))
+                .andExpect(method(HttpMethod.POST)).andExpect(header("x-api-key","test-key-never-real"))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("output_format")))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("output_schema"))))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("output_config"))))
+                .andRespond(withSuccess("{\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true}\"}]}",MediaType.APPLICATION_JSON));
         assertEquals("{\"ok\":true}",client.generate("test",mapper.createObjectNode())); server.verify();
     }
     @ParameterizedTest @ValueSource(ints={400,401,403,429,500,503})
@@ -45,9 +47,23 @@ class GeminiClientTest {
         var e=assertThrows(GenerationException.class,()->client.generate("test",mapper.createObjectNode()));
         assertFalse(e.toString().contains("SECRET")); assertNull(e.getCause()); server.verify();
     }
-    @ParameterizedTest @ValueSource(strings={"", "not-json", "{}", "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}",
-            "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}",
-            "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[]}}]}"})
+    @Test void acceptsCompleteJsonAtTokenLimit() {
+        server.expect(anything()).andRespond(withSuccess(
+                "{\"stop_reason\":\"max_tokens\",\"usage\":{\"output_tokens\":100},\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true}\"}]}",
+                MediaType.APPLICATION_JSON));
+        assertEquals("{\"ok\":true}", client.generate("test", mapper.createObjectNode()));
+        server.verify();
+    }
+    @Test void acceptsCompleteJsonRegardlessOfStopReason() {
+        server.expect(anything()).andRespond(withSuccess(
+                "{\"stop_reason\":\"pause_turn\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true}\"}]}",
+                MediaType.APPLICATION_JSON));
+        assertEquals("{\"ok\":true}", client.generate("test", mapper.createObjectNode()));
+        server.verify();
+    }
+    @ParameterizedTest @ValueSource(strings={"", "not-json", "{}",
+            "{\"stop_reason\":\"max_tokens\",\"content\":[]}",
+            "{\"stop_reason\":\"end_turn\",\"content\":[]}"})
     void rejectsAbnormalResponses(String response) {
         server.expect(anything()).andRespond(withSuccess(response,MediaType.APPLICATION_JSON));
         assertThrows(GenerationException.class,()->client.generate("test",mapper.createObjectNode())); server.verify();
@@ -55,7 +71,7 @@ class GeminiClientTest {
     @Test void timeoutIsSafe() {
         server.expect(anything()).andRespond(withException(new SocketTimeoutException("SECRET")));
         var e=assertThrows(GenerationException.class,()->client.generate("test",mapper.createObjectNode()));
-        assertEquals("GEMINI_UNAVAILABLE",e.getCode()); assertNull(e.getCause());
+        assertEquals("CLAUDE_UNAVAILABLE",e.getCode()); assertNull(e.getCause());
     }
     @Test void emptyKeyDoesNotCallNetwork() {
         properties.setApiKey("");
@@ -66,3 +82,4 @@ class GeminiClientTest {
         assertThrows(GenerationException.class,()->client.generate("test",mapper.createObjectNode()));
     }
 }
+

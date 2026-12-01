@@ -1,7 +1,7 @@
 /**
- * 담당자: kimsua
- * 날짜: 2026-11-26
- * 기능: 등록 기능의 IndustryTemplateRepositoryTest 시나리오를 검증합니다.
+ * 담당자: 김수아
+ * 날짜: 2026-12-01
+ * 기능: 업종 템플릿의 유효한 JSON 컬럼 저장과 조회를 검증합니다.
  */
 package com.woori.wooriduri.regist.repository;
 
@@ -46,7 +46,7 @@ class IndustryTemplateRepositoryTest {
     private IndustryTemplate createTestTemplate() {
 
         Industry industry = industryRepository
-                .findByIndustryCode("ACCOMMODATION")
+                .findByIndustryCode("AIR")
                 .orElseThrow();
 
         IndustryTemplate template =
@@ -87,8 +87,7 @@ class IndustryTemplateRepositoryTest {
         template.setConfirmRule("""
                 {
                     "source": "PLATFORM",
-                    "event": "CHECKOUT",
-                    "delay_days": 0
+                    "event": "CHECKOUT"
                 }
                 """);
 

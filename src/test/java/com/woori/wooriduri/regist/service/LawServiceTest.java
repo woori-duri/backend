@@ -1,5 +1,5 @@
 /**
- * 담당자: kimsua
+ * 담당자: 김수아
  * 날짜: 2026-11-26
  * 기능: 등록 기능의 LawServiceTest 시나리오를 검증합니다.
  */
@@ -178,24 +178,19 @@ class LawServiceTest {
         System.out.println("미등록 업종 차단 성공");
     }
 
-    // 4. 법령이 없는 경우 차단
+    // 4. 법령이 없으면 미확정 초안 생성에 사용할 빈 목록을 반환
     @Test
-    void rejectEmptyLaws() {
+    void returnsEmptyLawsForReviewDraft() {
 
         mockIndustry();
         mockLaws(List.of());
 
-        assertThrows(
-                IllegalStateException.class,
-                () -> lawService.getLawsByIndustryName("숙박")
-        );
-
-        System.out.println("법령 데이터 부족 차단 성공");
+        assertTrue(lawService.getLawsByIndustryName("숙박").isEmpty());
     }
 
-    // 5. 공통 법령만 존재하는 경우 차단
+    // 5. 업종 특화 법령이 없어도 공통 법령은 초안에 전달
     @Test
-    void rejectCommonOnly() {
+    void returnsCommonOnly() {
 
         mockIndustry();
 
@@ -209,12 +204,7 @@ class LawServiceTest {
 
         mockLaws(List.of(common));
 
-        assertThrows(
-                IllegalStateException.class,
-                () -> lawService.getLawsByIndustryName("숙박")
-        );
-
-        System.out.println("업종 특화 법령 부족 차단 성공");
+        assertEquals(List.of(common), lawService.getLawsByIndustryName("숙박"));
     }
 
     // 6. 동일 조문이라도 category가 다르면 유지

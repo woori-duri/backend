@@ -1,15 +1,15 @@
 /**
- * 담당자: kimsua
- * 날짜: 2026-11-26
- * 기능: 법령과 Gemini 응답을 검증하여 검토용 등록 템플릿 초안을 생성합니다.
+ * 담당자: 김수아
+ * 날짜: 2026-12-01
+ * 기능: 검증된 AI 응답과 법령 요약을 검토용 템플릿 초안으로 구성합니다.
  */
 package com.woori.wooriduri.regist.service;
 
-import com.woori.wooriduri.regist.client.GeminiClient;
+import com.woori.wooriduri.regist.client.ClaudeClient;
 import com.woori.wooriduri.regist.exception.GenerationException;
 import com.woori.wooriduri.regist.service.*;
 import com.woori.wooriduri.regist.repository.IndustryRepository;
-import com.woori.wooriduri.regist.entity.IndustryTemplate;
+import com.woori.wooriduri.regist.entity.Industry;
 import com.woori.wooriduri.regist.service.LawService;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -22,58 +22,81 @@ import java.util.UUID;
 
 @Service
 public class IndustryTemplateService {
+    private record IndustryDefinition(long id, String code) { }
+    private static final Map<String, IndustryDefinition> SUPPORTED_INDUSTRIES = Map.of(
+            "항공", new IndustryDefinition(1, "AIR"),
+            "의약품", new IndustryDefinition(2, "PHM"),
+            "숙박", new IndustryDefinition(3, "ACC"),
+            "문화·공연", new IndustryDefinition(4, "PRF"),
+            "여행", new IndustryDefinition(5, "TRV"),
+            "배달", new IndustryDefinition(6, "DLV"));
     private final IndustryRepository industries;
     private final LawService laws;
     private final PromptBuilder prompts;
-    private final GeminiClient gemini;
+    private final ClaudeClient claude;
     private final TemplateSchema schema;
     private final AiResponseValidator validator;
-    private final IndustryTemplateWriter writer;
+    private final IndustryDraftDefaults defaults;
     private final ObjectMapper mapper;
     public IndustryTemplateService(IndustryRepository industries, LawService laws, PromptBuilder prompts,
-            GeminiClient gemini, TemplateSchema schema, AiResponseValidator validator,
-            IndustryTemplateWriter writer, ObjectMapper mapper) {
-        this.industries = industries; this.laws = laws; this.prompts = prompts; this.gemini = gemini;
-        this.schema = schema; this.validator = validator; this.writer = writer; this.mapper = mapper;
+            ClaudeClient claude, TemplateSchema schema, AiResponseValidator validator,
+            IndustryDraftDefaults defaults, ObjectMapper mapper) {
+        this.industries = industries; this.laws = laws; this.prompts = prompts; this.claude = claude;
+        this.schema = schema; this.validator = validator; this.defaults = defaults; this.mapper = mapper;
     }
     /**
-     * 담당자: kimsua
+     * 담당자: 김수아
      * 날짜: 2026-11-26
      * 기능: 활성 업종의 법령과 AI 응답을 검증하고 검토용 템플릿 초안을 생성합니다.
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Map<String, Object> generate(String name) {
+        return generate(name, "");
+    }
+    /**
+     * 담당자: 김수아
+     * 날짜: 2026-12-01
+     * 기능: 업종과 자연어 거래 설명으로 법령 기반 초안을 생성합니다.
+     */
+    public Map<String, Object> generate(String name, String description) {
         if (name == null || name.isBlank() || name.trim().length() > 100)
             throw new GenerationException("INVALID_REQUEST", HttpStatus.BAD_REQUEST, "업종명은 1~100자로 입력해주세요.");
-        var industry = industries.findByIndustryNameAndIsActiveTrue(name.trim()).orElseThrow(() ->
-                new GenerationException("INDUSTRY_NOT_FOUND", HttpStatus.NOT_FOUND, "등록된 활성 업종이 없습니다."));
+        String industryName = name.trim();
+        IndustryDefinition definition = SUPPORTED_INDUSTRIES.get(industryName);
+        if (definition == null)
+            throw new GenerationException("INDUSTRY_NOT_SUPPORTED", HttpStatus.BAD_REQUEST, "팀 공통 업종 목록에 없는 업종입니다.");
+        var existingIndustry = industries.findByIndustryCode(definition.code());
+        if (existingIndustry.isEmpty() && industries.existsById(definition.id()))
+            throw new GenerationException("INDUSTRY_ID_CONFLICT", HttpStatus.CONFLICT,
+                    "팀 공통 업종 ID가 다른 업종에 사용 중입니다.");
+        Industry industry = existingIndustry.orElseGet(() -> {
+            Industry pending = new Industry();
+            pending.setIndustryId(definition.id());
+            pending.setIndustryCode(definition.code());
+            pending.setIndustryName(industryName);
+            pending.setIsActive(true);
+            return pending;
+        });
+        if (!industryName.equals(industry.getIndustryName()) || !Boolean.TRUE.equals(industry.getIsActive()))
+            throw new GenerationException("INDUSTRY_CONFLICT", HttpStatus.CONFLICT, "업종 코드의 이름 또는 활성 상태가 팀 공통 마스터와 다릅니다.");
         java.util.List<com.woori.wooriduri.regist.entity.Law> sources;
-        try { sources = laws.getLawsByIndustryName(industry.getIndustryName()); }
+        try { sources = laws.getLawsByIndustryCode(industry.getIndustryCode()); }
         catch (IllegalArgumentException e) {
             throw new GenerationException("INDUSTRY_NOT_FOUND", HttpStatus.NOT_FOUND, "등록된 활성 업종이 없습니다.");
         } catch (IllegalStateException e) {
             throw new GenerationException("LAW_DATA_INSUFFICIENT", HttpStatus.UNPROCESSABLE_ENTITY,
                     "검증된 업종 법령이 부족하여 초안을 생성할 수 없습니다.");
         }
-        var draft = validator.validate(gemini.generate(prompts.build(industry, sources),
+        var draft = validator.validate(
+                claude.generate(
+                        prompts.build(industry, sources, description),
                         schema.forEvents(prompts.allowedEvents(industry.getIndustryCode()))),
-                sources, industry.getIndustryCode());
-        IndustryTemplate entity = new IndustryTemplate();
-        entity.setIndustryId(industry.getIndustryId());
-        // Random UUID version avoids shared counters and concurrent max(version)+1 races.
-        entity.setVersion("AI-" + UUID.randomUUID());
-        entity.setStatus("DRAFT");
-        entity.setRecipients(mapper.writeValueAsString(draft.recipients()));
-        entity.setFeePolicy(mapper.writeValueAsString(draft.fee_policy()));
-        entity.setConfirmRule(mapper.writeValueAsString(draft.confirm_rule()));
-        entity.setSettlementCycle(mapper.writeValueAsString(draft.settlement_cycle()));
-        entity.setRefundPolicy(mapper.writeValueAsString(draft.refund_policy()));
-        entity.setCustomFields(mapper.writeValueAsString(draft.custom_fields()));
-        entity.setLawRefs(mapper.writeValueAsString(draft.law_refs()));
-        IndustryTemplate saved = writer.save(entity);
+                sources, industry.getIndustryCode(), true);
+        defaults.apply(draft, industry.getIndustryCode());
+        String version = "AI-" + UUID.randomUUID();
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("template_id", saved.getTemplateId()); result.put("industry_id", industry.getIndustryId());
-        result.put("version", saved.getVersion()); result.put("status", saved.getStatus());
+        result.put("industry_id", industry.getIndustryId());
+        result.put("version", version); result.put("status", "DRAFT");
         result.put("approved_by", null); result.put("approved_at", null); result.put("rejection_reason", null);
         result.put("recipients", draft.recipients()); result.put("fee_policy", draft.fee_policy());
         result.put("confirm_rule", draft.confirm_rule()); result.put("settlement_cycle", draft.settlement_cycle());
@@ -81,11 +104,54 @@ public class IndustryTemplateService {
         result.put("law_refs", draft.law_refs());
         result.put("industry", Map.of("industry_id", industry.getIndustryId(), "industry_code", industry.getIndustryCode(),
                 "industry_name", industry.getIndustryName(), "is_active", industry.getIsActive()));
-        result.put("laws", sources.stream().map(law -> Map.of("law_id", law.getLawId(), "category", law.getCategory(),
-                "law_type", law.getLawType(), "law_name", law.getLawName(), "provision", law.getProvision(),
-                "version_label", law.getVersionLabel(), "effective_from", law.getEffectiveFrom(),
-                "source_text", law.getSourceText(), "source_url", law.getSourceUrl(), "verified_at", law.getVerifiedAt())).toList());
+        Map<Long, String> evidenceSummaries = new LinkedHashMap<>();
+        collectEvidenceSummaries(draft.recipients(), evidenceSummaries);
+        collectEvidenceSummaries(draft.fee_policy(), evidenceSummaries);
+        collectEvidenceSummaries(draft.confirm_rule(), evidenceSummaries);
+        collectEvidenceSummaries(draft.settlement_cycle(), evidenceSummaries);
+        collectEvidenceSummaries(draft.refund_policy(), evidenceSummaries);
+        collectEvidenceSummaries(draft.custom_fields(), evidenceSummaries);
+        var citedIds = new java.util.LinkedHashSet<Long>();
+        for (var ref : draft.law_refs()) if (ref.path("law_id").canConvertToLong()) citedIds.add(ref.path("law_id").longValue());
+        result.put("laws", sources.stream().filter(law -> citedIds.contains(law.getLawId())).map(law -> {
+            Map<String, Object> lawResult = new LinkedHashMap<>();
+            lawResult.put("law_id", law.getLawId());
+            lawResult.put("category", law.getCategory());
+            lawResult.put("law_type", law.getLawType());
+            lawResult.put("law_name", law.getLawName());
+            lawResult.put("provision", law.getProvision());
+            lawResult.put("version_label", law.getVersionLabel());
+            lawResult.put("effective_from", law.getEffectiveFrom());
+            lawResult.put("source_text", law.getSourceText());
+            lawResult.put("summary", evidenceSummaries.getOrDefault(law.getLawId(), law.getProvision()));
+            lawResult.put("detail", evidenceSummaries.getOrDefault(law.getLawId(), law.getProvision()));
+            lawResult.put("source_url", law.getSourceUrl());
+            lawResult.put("verified_at", law.getVerifiedAt());
+            return lawResult;
+        }).toList());
         result.put("needs_review", true);
         return result;
     }
+
+    /**
+     * 담당자: 김수아
+     * 날짜: 2026-12-01
+     * 기능: 각 항목의 최소 근거 요약을 법령 ID별 화면 표시 데이터로 모읍니다.
+     */
+    private void collectEvidenceSummaries(tools.jackson.databind.JsonNode node, Map<Long, String> summaries) {
+        if (node == null) return;
+        if (node.isObject()) {
+            var basis = node.path("basis");
+            String summary = basis.path("summary").asText("").trim();
+            if (!summary.isBlank() && basis.path("law_ids").isArray()) {
+                for (var id : basis.path("law_ids")) {
+                    if (id.canConvertToLong()) summaries.putIfAbsent(id.longValue(), summary);
+                }
+            }
+            node.properties().forEach(entry -> collectEvidenceSummaries(entry.getValue(), summaries));
+        } else if (node.isArray()) {
+            node.forEach(item -> collectEvidenceSummaries(item, summaries));
+        }
+    }
 }
+

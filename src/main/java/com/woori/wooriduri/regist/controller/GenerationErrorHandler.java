@@ -1,5 +1,5 @@
 /**
- * 담당자: kimsua
+ * 담당자: 김수아
  * 날짜: 2026-11-26
  * 기능: 등록 템플릿 생성 오류를 비밀정보가 없는 HTTP 응답으로 변환합니다.
  */
@@ -12,10 +12,14 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.util.Map;
 
 @RestControllerAdvice(assignableTypes = IndustryTemplateController.class)
 public class GenerationErrorHandler {
+    private static final Logger log = LoggerFactory.getLogger(GenerationErrorHandler.class);
+
     @ExceptionHandler(GenerationException.class)
     public ResponseEntity<Map<String, String>> generation(GenerationException e) {
         return ResponseEntity.status(e.getStatus()).body(Map.of("code", e.getCode(), "message", e.getMessage()));
@@ -34,6 +38,7 @@ public class GenerationErrorHandler {
     }
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, String>> unexpected(Exception e) {
+        log.error("Unexpected error while generating industry template draft", e);
         return ResponseEntity.internalServerError().body(Map.of("code", "GENERATION_FAILED", "message", "초안 생성 처리에 실패했습니다."));
     }
 }

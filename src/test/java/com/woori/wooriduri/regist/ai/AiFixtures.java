@@ -1,5 +1,5 @@
 /**
- * 담당자: kimsua
+ * 담당자: 김수아
  * 날짜: 2026-11-29
  * 기능: 법령 근거가 있는 가상 초안과 계약 정보가 필요한 초안의 테스트 데이터를 제공합니다.
  */
@@ -14,10 +14,10 @@ import java.time.LocalDate;
 /** Synthetic data exists in memory only. Never seed this into an application DB. */
 public final class AiFixtures {
     public static Industry industry() {
-        var i = new Industry(); i.setIndustryId(1L); i.setIndustryCode("ACCOMMODATION"); i.setIndustryName("숙박"); return i;
+        var i = new Industry(); i.setIndustryId(3L); i.setIndustryCode("ACC"); i.setIndustryName("숙박"); return i;
     }
     public static Law law() {
-        var l = new Law(); l.setLawId(91L); l.setCategory("ACCOMMODATION"); l.setLawType("TEST");
+        var l = new Law(); l.setLawId(91L); l.setCategory("ACC"); l.setLawType("TEST");
         l.setLawName("SYNTHETIC TEST ONLY"); l.setProvision("테스트 조문"); l.setVersionLabel("fixture-v1");
         l.setEffectiveFrom(LocalDate.of(2020,1,1)); l.setVerifiedAt(LocalDate.of(2020,1,1));
         l.setSourceText("가상 단위 테스트 원문. 실제 법령이 아님."); l.setSourceUrl("https://example.invalid/test"); return l;
@@ -29,7 +29,7 @@ public final class AiFixtures {
             "basis":{"origin":"LAW_REQUIREMENT","reason":"가상 검증 근거","law_ids":[91],"needs_review":true}},
           "fee_policy":{"rate":null,"min":null,"max":null,
             "basis":{"origin":"UNVERIFIED","reason":"계약 정보 필요","law_ids":[],"needs_review":true}},
-          "confirm_rule":{"source":"PLATFORM","event":"CHECKOUT","delay_days":0,
+          "confirm_rule":{"source":"PLATFORM","event":"CHECKOUT",
             "basis":{"origin":"LAW_REQUIREMENT","reason":"가상 검증 근거","law_ids":[91],"needs_review":true}},
           "settlement_cycle":{"payout_days":7,"day_type":"BUSINESS_DAY",
             "basis":{"origin":"LAW_REQUIREMENT","reason":"가상 검증 근거","law_ids":[91],"needs_review":true}},
@@ -48,7 +48,7 @@ public final class AiFixtures {
     }
 
     /**
-     * 담당자: kimsua
+     * 담당자: 김수아
      * 날짜: 2026-11-29
      * 기능: 법령으로 값을 확정하지 못한 업종 초안을 메모리에 구성합니다.
      */
@@ -56,7 +56,7 @@ public final class AiFixtures {
         var root = json();
         ((ObjectNode) root.get("recipients")).putArray("selected");
         var confirm = (ObjectNode) root.get("confirm_rule");
-        confirm.putNull("source").putNull("event").putNull("delay_days");
+        confirm.putNull("source").putNull("event");
         var cycle = (ObjectNode) root.get("settlement_cycle");
         cycle.putNull("payout_days").putNull("day_type");
         ((ObjectNode) root.get("refund_policy")).putArray("groups");

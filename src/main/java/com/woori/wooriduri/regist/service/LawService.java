@@ -1,5 +1,5 @@
 /**
- * 담당자: kimsua
+ * 담당자: 김수아
  * 날짜: 2026-11-26
  * 기능: 업종에 적용할 검증된 최신 법령을 선별합니다.
  */
@@ -30,7 +30,7 @@ public class LawService {
     private final IndustryRepository industryRepository;
 
     /**
-     * 담당자: kimsua
+     * 담당자: 김수아
      * 날짜: 2026-11-26
      * 기능: 활성 업종에 적용할 검증된 최신 법령을 선별하고 법령 부족을 차단합니다.
      */
@@ -56,7 +56,17 @@ public class LawService {
                         )
                 );
 
-        String industryCode = industry.getIndustryCode();
+        return getLawsByIndustryCode(industry.getIndustryCode());
+    }
+
+    /**
+     * 담당자: 김수아
+     * 날짜: 2026-11-30
+     * 기능: 아직 industry에 적재되지 않은 팀 공통 업종 코드로도 초안 근거를 조회합니다.
+     */
+    public List<Law> getLawsByIndustryCode(String industryCode) {
+        if (industryCode == null || industryCode.isBlank())
+            throw new IllegalArgumentException("업종 코드가 필요합니다.");
 
         // 3. 한국 기준 현재 날짜
         LocalDate today = LocalDate.now(
@@ -135,23 +145,7 @@ public class LawService {
                 )
                 .toList();
 
-        // 8. 법령 데이터 부족 시 초안 생성 차단
-        if (result.isEmpty()) {
-            throw new IllegalStateException(
-                    "AI 초안 생성에 필요한 법령 데이터가 없습니다."
-            );
-        }
-
-        // 9. 업종 특화 법령 존재 여부 확인
-        if (result.stream().noneMatch(
-                law -> industryCode.equals(law.getCategory())
-        )) {
-            throw new IllegalStateException(
-                    "해당 업종의 검증된 특화 법령이 없습니다."
-            );
-        }
-
-        // 10. AI 초안 생성에 사용할 법령 반환
+        // 업종 전용 근거가 없으면 공통 근거만 전달하고, 근거가 없으면 미확정 초안을 허용합니다.
         return result;
     }
 }

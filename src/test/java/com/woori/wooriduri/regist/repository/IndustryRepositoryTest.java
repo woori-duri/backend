@@ -1,5 +1,5 @@
 /**
- * 담당자: kimsua
+ * 담당자: 김수아
  * 날짜: 2026-11-26
  * 기능: 등록 기능의 IndustryRepositoryTest 시나리오를 검증합니다.
  */
@@ -42,14 +42,7 @@ class IndustryRepositoryTest {
             );
         }
 
-        List<String> expectedCodes = List.of(
-                "ACCOMMODATION",
-                "TRAVEL",
-                "DELIVERY",
-                "PHARMA",
-                "AIRLINE",
-                "CULTURE"
-        );
+        List<String> expectedCodes = List.of("AIR", "PHM");
 
         List<String> actualCodes = industries.stream()
                 .map(Industry::getIndustryCode)
@@ -64,11 +57,11 @@ class IndustryRepositoryTest {
     void findByIndustryCode() {
 
         Industry industry = industryRepository
-                .findByIndustryCode("ACCOMMODATION")
+                .findByIndustryCode("AIR")
                 .orElseThrow();
 
         assertEquals(
-                "ACCOMMODATION",
+                "AIR",
                 industry.getIndustryCode()
         );
 
@@ -82,11 +75,11 @@ class IndustryRepositoryTest {
     void findByIndustryName() {
 
         Industry industry = industryRepository
-                .findByIndustryNameAndIsActiveTrue("숙박")
+                .findByIndustryNameAndIsActiveTrue("항공")
                 .orElseThrow();
 
         assertEquals(
-                "ACCOMMODATION",
+                "AIR",
                 industry.getIndustryCode()
         );
 

@@ -8,10 +8,10 @@ spring:
       ddl-auto: none
 
 ai:
-  gemini:
-    # 실제 키는 프로젝트 루트 .env 또는 서버 환경변수에만 입력합니다.
-    api-key: ${GEMINI_API_KEY:}
-    model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+  claude:
+    # 실제 키는 backend/.env 또는 서버 환경변수에만 입력합니다.
+    api-key: ${ANTHROPIC_API_KEY:}
+    model: ${CLAUDE_MODEL:claude-sonnet-5-5}
 
 app:
   datasource:
