@@ -5,6 +5,9 @@
  */
 package com.woori.wooriduri.corebank;
 
+// 담당자: 최종관 / 날짜: 2026-12-01
+// 테스트용 계좌는 최종 스키마의 필수 검색값에 서로 다른 임의 바이트를 넣는다.
+
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,9 +54,9 @@ class CoreAccountQueryTest {
         // 실제 계좌나 개인정보가 아닌 테스트 전용 가상 데이터를 사용한다.
         jdbc.update("""
             INSERT INTO bank_core_db.core_account
-            (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name)
+            (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name, account_number_hmac)
             VALUES ('FUND', 'TEST', ?, 9007199254740993123, 123, 'ACTIVE',
-                    '2026-11-26 01:02:03.456', '테스트 전용 예금주')
+                    '2026-11-26 01:02:03.456', '테스트 전용 예금주', RANDOM_BYTES(32))
             """, number);
         accountId = jdbc.queryForObject("SELECT account_id FROM bank_core_db.core_account WHERE account_number = ?",
             String.class, number);

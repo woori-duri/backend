@@ -1,5 +1,13 @@
+x-mysql-bootstrap: &mysql-bootstrap
+  entrypoint: ["/bin/bash", "/wooriduri-bootstrap.sh"]
+  command: ["mysqld"]
+  tmpfs:
+    - /run/wooriduri-final-mock
+    - /docker-entrypoint-initdb.d
+
 services:
   bank-db:
+    <<: *mysql-bootstrap
     image: mysql:8.4
     environment:
       MYSQL_ROOT_PASSWORD: ${BANK_MYSQL_ROOT_PASSWORD:?Set BANK_MYSQL_ROOT_PASSWORD in .env}
@@ -8,10 +16,14 @@ services:
       - "127.0.0.1:3307:3306"
     volumes:
       - bank_mysql_data:/var/lib/mysql
-      - ./init/bank:/docker-entrypoint-initdb.d:ro
+      - ./init/bank:/wooriduri-init-source:ro
+      - ./bootstrap.sh:/wooriduri-bootstrap.sh:ro
+      - ./migrations:/wooriduri-migrations:ro
+      - "${WOORIDURI_FINAL_SQL_DIR:?Set WOORIDURI_FINAL_SQL_DIR to the final SQL folder}:/wooriduri-final-mock:ro"
     restart: unless-stopped
 
   pg-db:
+    <<: *mysql-bootstrap
     image: mysql:8.4
     environment:
       MYSQL_ROOT_PASSWORD: ${PG_MYSQL_ROOT_PASSWORD:?Set PG_MYSQL_ROOT_PASSWORD in .env}
@@ -20,10 +32,13 @@ services:
       - "127.0.0.1:3308:3306"
     volumes:
       - pg_mysql_data:/var/lib/mysql
-      - ./init/pg:/docker-entrypoint-initdb.d:ro
+      - ./init/pg:/wooriduri-init-source:ro
+      - ./bootstrap.sh:/wooriduri-bootstrap.sh:ro
+      - "${WOORIDURI_FINAL_SQL_DIR:?Set WOORIDURI_FINAL_SQL_DIR to the final SQL folder}:/wooriduri-final-mock:ro"
     restart: unless-stopped
 
   platform-db:
+    <<: *mysql-bootstrap
     image: mysql:8.4
     environment:
       MYSQL_ROOT_PASSWORD: ${PLATFORM_MYSQL_ROOT_PASSWORD:?Set PLATFORM_MYSQL_ROOT_PASSWORD in .env}
@@ -32,7 +47,9 @@ services:
       - "127.0.0.1:3309:3306"
     volumes:
       - platform_mysql_data:/var/lib/mysql
-      - ./init/platform:/docker-entrypoint-initdb.d:ro
+      - ./init/platform:/wooriduri-init-source:ro
+      - ./bootstrap.sh:/wooriduri-bootstrap.sh:ro
+      - "${WOORIDURI_FINAL_SQL_DIR:?Set WOORIDURI_FINAL_SQL_DIR to the final SQL folder}:/wooriduri-final-mock:ro"
     restart: unless-stopped
 
 volumes:

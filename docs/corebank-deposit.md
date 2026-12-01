@@ -42,7 +42,7 @@ bank_core_db.core_deposit_request 테이블 한 개를 추가했다(총 42개).
 actor_hash/key_hash는 주체와 요청 키의 해시다. 비밀번호나 Bearer 토큰 원문은 저장하지 않는다.
 입금과 요청 키 연결은 같은 트랜잭션이며 실패한 작업의 키 행도 롤백된다.
 
-새 Docker 볼륨에서는 mysql/init/bank/01-core-deposit-request.sql이 자동 적용된다.
+새 Docker 볼륨은 최종 목데이터 적재 후 mysql/migrations/001-core-deposit-request.sql을 자동 적용한다.
 이미 초기화한 DB에는 아래 추가 SQL을 별도로 한 번 적용한다. 기존 볼륨을 삭제하지 않는다.
 저장소 루트에서 실행하며 Docker Compose 명령은 실제 비밀번호를 출력하지 않는다.
 

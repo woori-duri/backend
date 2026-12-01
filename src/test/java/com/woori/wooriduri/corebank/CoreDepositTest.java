@@ -5,6 +5,9 @@
  */
 package com.woori.wooriduri.corebank;
 
+// 담당자: 최종관 / 날짜: 2026-12-01
+// 테스트용 계좌는 최종 스키마의 필수 검색값에 서로 다른 임의 바이트를 넣는다.
+
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -63,8 +66,8 @@ class CoreDepositTest {
         String number = "SIM-" + UUID.randomUUID();
         jdbc.update("""
             INSERT INTO bank_core_db.core_account
-                (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name)
-            VALUES (?, 'TEST', ?, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3), '가상 입금 테스트')
+                (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name, account_number_hmac)
+            VALUES (?, 'TEST', ?, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3), '가상 입금 테스트', RANDOM_BYTES(32))
             """, type, number);
         return jdbc.queryForObject("SELECT account_id FROM bank_core_db.core_account WHERE account_number=?", Long.class, number);
     }

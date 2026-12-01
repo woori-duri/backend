@@ -5,6 +5,9 @@
  */
 package com.woori.wooriduri.corebank;
 
+// 담당자: 최종관 / 날짜: 2026-12-01
+// 테스트용 계좌는 최종 스키마의 필수 검색값에 서로 다른 임의 바이트를 넣는다.
+
 import java.util.List;
 import java.util.UUID;
 import java.math.BigDecimal;
@@ -1822,8 +1825,6 @@ class CorePayoutValidationTest {
             jdbc.update("DELETE FROM bank_settlement_db.settlement_request WHERE request_id = ?", f.request());
             jdbc.update("DELETE FROM bank_settlement_db.trade_reconciliations WHERE trade_reconciliation_id = ?", f.trade());
             jdbc.update("DELETE FROM bank_settlement_db.platform_merchant_contract WHERE contract_id = ?", f.contract());
-            jdbc.update("DELETE FROM bank_settlement_db.platform_template WHERE platform_template_id = ?", f.template());
-            jdbc.update("DELETE FROM bank_settlement_db.industry_template WHERE template_id = ?", f.industryTemplate());
             jdbc.update("UPDATE bank_settlement_db.platform SET settlement_account_id = NULL WHERE platform_id = ?", f.platform());
             jdbc.update("UPDATE bank_settlement_db.merchant SET settlement_account_id = NULL WHERE merchant_id = ?", f.merchant());
             jdbc.update("DELETE FROM bank_settlement_db.settlement_account WHERE account_id = ?", f.settlementAccount());
@@ -1854,7 +1855,7 @@ class CorePayoutValidationTest {
     private record Fixture(long payout, long otherPayout, long deposit, long item, long order, long recipient,
                            long fund, long clearing, long message, long payment, long batch, long batchItem,
                            long trade, long industry, long platform, long merchant, long settlementAccount,
-                           long request, long industryTemplate, long template, long contract) {}
+                           long request, long contract) {}
 
     /**
      * 담당자: 최종관
@@ -1955,22 +1956,12 @@ class CorePayoutValidationTest {
             INSERT INTO bank_settlement_db.settlement_request (message_id, platform_id, external_request_id, received_at, status)
             VALUES (?, ?, ?, UTC_TIMESTAMP(3), 'PROCESSING')
             """, message, platform, code);
-        long industryTemplate = insert("""
-            INSERT INTO bank_settlement_db.industry_template
-                (industry_id, version, status, recipients, fee_policy, confirm_rule, settlement_cycle, refund_policy, custom_fields, law_refs)
-            VALUES (?, 'TEST', 'DRAFT', JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(),
-                    JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(), JSON_ARRAY())
-            """, industry);
-        long template = insert("""
-            INSERT INTO bank_settlement_db.platform_template
-                (platform_id, industry_template_id, version, status, override_fields, final_fields, hold_policy, created_at)
-            VALUES (?, ?, 'TEST', 'DRAFT', JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(), UTC_TIMESTAMP(3))
-            """, platform, industryTemplate);
+        // 최종 계약은 템플릿 참조 없이 지급 검증에 연결할 수 있다.
         long contract = insert("""
             INSERT INTO bank_settlement_db.platform_merchant_contract
-                (platform_id, platform_template_id, contract_version, file_ref, source_text, created_at, merchant_id, status, effective_from)
-            VALUES (?, ?, 'TEST', 'test', 'test', UTC_TIMESTAMP(3), ?, 'DRAFT', UTC_DATE())
-            """, platform, template, merchant);
+                (platform_id, contract_version, file_ref, source_text, created_at, merchant_id, status, effective_from)
+            VALUES (?, 'TEST', 'test', 'test', UTC_TIMESTAMP(3), ?, 'DRAFT', UTC_DATE())
+            """, platform, merchant);
         long item = insert("""
             INSERT INTO bank_settlement_db.seller_settlement_items
                 (trade_reconciliation_id, contract_id, eligibility_status, scheduled_payout_date, calculation_status,
@@ -1996,14 +1987,14 @@ class CorePayoutValidationTest {
             """, item, deposit, settlementAccount, fund, recipient);
         return new Fixture(payout, otherPayout, deposit, item, order, recipient, fund, clearing, message,
             payment, batch, batchItem, trade, industry, platform, merchant, settlementAccount,
-            request, industryTemplate, template, contract);
+            request, contract);
     }
 
     private long addAccount(String number, String ownerType, long balance) {
         return insert("""
             INSERT INTO bank_core_db.core_account
-                (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name)
-            VALUES (?, 'TEST', ?, ?, 0, 'ACTIVE', UTC_TIMESTAMP(3), '가상 테스트 계좌')
+                (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name, account_number_hmac)
+            VALUES (?, 'TEST', ?, ?, 0, 'ACTIVE', UTC_TIMESTAMP(3), '가상 테스트 계좌', RANDOM_BYTES(32))
             """, ownerType, number, balance);
     }
 

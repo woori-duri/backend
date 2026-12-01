@@ -5,6 +5,9 @@
  */
 package com.woori.wooriduri.corebank;
 
+// 담당자: 최종관 / 날짜: 2026-12-01
+// 테스트용 계좌는 최종 스키마의 필수 검색값에 서로 다른 임의 바이트를 넣는다.
+
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -90,8 +93,8 @@ class CoreDepositRollbackDemoTest {
         var ids = jdbc.queryForList("SELECT account_id FROM bank_core_db.core_account WHERE account_number=?", Long.class, number);
         if (ids.isEmpty()) jdbc.update("""
             INSERT INTO bank_core_db.core_account
-              (owner_type,owner_ref,account_number,balance,held_balance,status,updated_at,holder_name)
-            VALUES (?, 'LOCAL-TRX-DEMO', ?, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3), 'Transaction demo')
+              (owner_type,owner_ref,account_number,balance,held_balance,status,updated_at,holder_name, account_number_hmac)
+            VALUES (?, 'LOCAL-TRX-DEMO', ?, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3), 'Transaction demo', RANDOM_BYTES(32))
             """, type, number);
         var row = jdbc.queryForMap("SELECT account_id,owner_type,owner_ref FROM bank_core_db.core_account WHERE account_number=?", number);
         assertEquals(type, row.get("owner_type"));

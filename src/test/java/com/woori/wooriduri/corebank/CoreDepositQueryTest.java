@@ -5,6 +5,9 @@
  */
 package com.woori.wooriduri.corebank;
 
+// 담당자: 최종관 / 날짜: 2026-12-01
+// 테스트용 계좌는 최종 스키마의 필수 검색값에 서로 다른 임의 바이트를 넣는다.
+
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,14 +55,14 @@ class CoreDepositQueryTest {
         String number = "SIM-TEST-" + UUID.randomUUID();
         jdbc.update("""
             INSERT INTO bank_core_db.core_account
-            (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name)
-            VALUES ('FUND', 'TEST', ?, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3), '조회 테스트')
+            (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name, account_number_hmac)
+            VALUES ('FUND', 'TEST', ?, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3), '조회 테스트', RANDOM_BYTES(32))
             """, number);
         String fund = jdbc.queryForObject("SELECT account_id FROM bank_core_db.core_account WHERE account_number=?", String.class, number);
         jdbc.update("""
             INSERT INTO bank_core_db.core_account
-            (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name)
-            VALUES ('EXTERNAL_CLEARING', 'TEST', ?, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3), '조회 상대계정')
+            (owner_type, owner_ref, account_number, balance, held_balance, status, updated_at, holder_name, account_number_hmac)
+            VALUES ('EXTERNAL_CLEARING', 'TEST', ?, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3), '조회 상대계정', RANDOM_BYTES(32))
             """, number + "-C");
         String counter = jdbc.queryForObject("SELECT account_id FROM bank_core_db.core_account WHERE account_number=?", String.class, number + "-C");
         jdbc.update("""
