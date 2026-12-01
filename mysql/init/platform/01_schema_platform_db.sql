@@ -1,4 +1,4 @@
--- 7-1. DB명세서 기준 | MySQL 8.4 | 신규 빈 DB에 1회 실행
+﻿-- 7-1. DB명세서 기준 | MySQL 8.4 | 신규 빈 DB에 1회 실행
 CREATE DATABASE IF NOT EXISTS `platform_db` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 USE `platform_db`;
 SET NAMES utf8mb4;
@@ -89,3 +89,17 @@ ALTER TABLE `platform_db`.`platform_trade` ADD CONSTRAINT `fk_platform_trade_1` 
 ALTER TABLE `platform_db`.`platform_trade` ADD CONSTRAINT `fk_platform_trade_2` FOREIGN KEY (`seller_id`) REFERENCES `platform_db`.`platform_seller` (`seller_id`);
 ALTER TABLE `platform_db`.`platform_trade` ADD CONSTRAINT `fk_platform_trade_3` FOREIGN KEY (`platform_key`, `seller_id`) REFERENCES `platform_db`.`platform_seller` (`platform_key`, `seller_id`);
 ALTER TABLE `platform_db`.`platform_outbox` ADD CONSTRAINT `fk_platform_outbox_1` FOREIGN KEY (`platform_key`) REFERENCES `platform_db`.`platform_company` (`platform_key`);
+
+-- 담당자: 최종관
+-- 날짜: 2026-11-30
+-- 기능: 은행 환불 회신의 수신 내역을 은행 메시지 ID별로 저장합니다.
+CREATE TABLE IF NOT EXISTS `platform_db`.bank_refund_reply_inbox (
+    bank_message_id BIGINT NOT NULL,
+    peer_id VARCHAR(64) NOT NULL,
+    message_type VARCHAR(32) NOT NULL,
+    external_id VARCHAR(100) NOT NULL,
+    payload JSON NOT NULL,
+    payload_hash CHAR(64) NOT NULL,
+    received_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (bank_message_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

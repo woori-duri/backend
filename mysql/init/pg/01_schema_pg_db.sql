@@ -1,4 +1,4 @@
--- 7-1. DB명세서 기준 | MySQL 8.4 | 신규 빈 DB에 1회 실행
+﻿-- 7-1. DB명세서 기준 | MySQL 8.4 | 신규 빈 DB에 1회 실행
 CREATE DATABASE IF NOT EXISTS `pg_db` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 USE `pg_db`;
 SET NAMES utf8mb4;
@@ -101,3 +101,17 @@ CREATE TABLE `pg_db`.`pg_fund_transaction` (
   CHECK (amount>0 AND balance_after>=0),
   CONSTRAINT `fk_pg_fund_transaction_1` FOREIGN KEY (`account_id`) REFERENCES `pg_db`.`pg_funding_account` (`account_id`)
 ) ENGINE=InnoDB;
+
+-- 담당자: 최종관
+-- 날짜: 2026-11-30
+-- 기능: 은행 환불 회신의 수신 내역을 은행 메시지 ID별로 저장합니다.
+CREATE TABLE IF NOT EXISTS `pg_db`.bank_refund_reply_inbox (
+    bank_message_id BIGINT NOT NULL,
+    peer_id VARCHAR(64) NOT NULL,
+    message_type VARCHAR(32) NOT NULL,
+    external_id VARCHAR(100) NOT NULL,
+    payload JSON NOT NULL,
+    payload_hash CHAR(64) NOT NULL,
+    received_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (bank_message_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
