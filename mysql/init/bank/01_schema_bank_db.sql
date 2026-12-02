@@ -25,7 +25,7 @@ CREATE TABLE `bank_settlement_db`.`settlement_request` (
   `received_at` DATETIME(3) NOT NULL,
   `status` VARCHAR(16) NOT NULL,
   PRIMARY KEY (`request_id`),
-  UNIQUE KEY `uk_settlement_request_02` (platform_id,external_request_id),
+  UNIQUE KEY `uk_settlement_request_01` (platform_id,external_request_id),
   CONSTRAINT `chk_settlement_request_01` CHECK (status IN ('RECEIVED','PROCESSING','COMPLETED','HELD'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
@@ -650,7 +650,6 @@ CREATE TABLE `bank_core_db`.`core_account` (
   `holder_name` VARCHAR(100) NOT NULL,
   PRIMARY KEY (`account_id`),
   UNIQUE KEY `uk_core_account_01` (account_number_hmac),
-  KEY `idx_core_account_owner_lookup` (`owner_type`, `owner_ref`, `status`, `account_id`),
   CONSTRAINT `chk_core_account_01` CHECK (held_balance>=0 AND (owner_type='EXTERNAL_CLEARING' OR balance>=held_balance)),
   CONSTRAINT `chk_core_account_02` CHECK (status IN ('ACTIVE','FROZEN','CLOSED'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;

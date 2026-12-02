@@ -70,7 +70,6 @@ ALTER TABLE `platform_db`.`platform_seller` ADD CONSTRAINT `fk_platform_seller_1
 ALTER TABLE `platform_db`.`platform_trade` ADD CONSTRAINT `fk_platform_trade_1` FOREIGN KEY (`platform_key`) REFERENCES `platform_db`.`platform_company` (`platform_key`);
 ALTER TABLE `platform_db`.`platform_trade` ADD CONSTRAINT `fk_platform_trade_2` FOREIGN KEY (`seller_id`) REFERENCES `platform_db`.`platform_seller` (`seller_id`);
 ALTER TABLE `platform_db`.`platform_trade` ADD CONSTRAINT `fk_platform_trade_3` FOREIGN KEY (`platform_key`, `seller_id`) REFERENCES `platform_db`.`platform_seller` (`platform_key`, `seller_id`);
-
 -- 담당자: 최종관
 -- 날짜: 2026-11-30
 -- 기능: 은행 환불 회신의 수신 내역을 은행 메시지 ID별로 저장합니다.
