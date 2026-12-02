@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-02
- * 기능: 모의 PG가 하루치 승인 결제를 가맹점별로 묶어 결제 대금 입금·은행 송금 출금과 정산명세·송금 완료 전문을 생성합니다.
+ * 기능: 모의 PG가 하루치 승인 결제를 가맹점별로 묶어 결제 대금 입금·은행 송금 출금과 정산명세·송금 완료 전문을 생성하고 배치별 결과를 돌려줍니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -37,6 +37,7 @@ public class MockPgSettlementService {
     private final JdbcTemplate pg;
     private final ObjectMapper json;
     private final TransactionTemplate transaction;
+    private final java.util.concurrent.locks.ReentrantLock running = new java.util.concurrent.locks.ReentrantLock();
 
     public MockPgSettlementService(@Qualifier("pgJdbcTemplate") JdbcTemplate pg,
             @Qualifier("pgDataSource") DataSource pgDataSource, ObjectMapper json) {
@@ -67,9 +68,21 @@ public class MockPgSettlementService {
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-02
-     * 기능: 한국 시간 기준 정산일에 승인된 미정산 결제를 가맹점별 배치로 정산하고 잔액 부족 배치는 미정산으로 남깁니다.
+     * 기능: 한국 시간 기준 정산일에 승인된 미정산 결제를 가맹점별 배치로 정산하고 배치별 내역을 돌려주며, 이미 마감 중이면 새 실행을 거절합니다.
      */
     public SettlementResult settle(LocalDate day) {
+        // 시연 버튼 연타나 스케줄과 버튼의 동시 실행을 한 서버 안에서 막는다. DB 고유 키가 중복 배치를 한 번 더 막는다.
+        if (!running.tryLock()) {
+            throw new ExternalJobBusyException("모의 PG 마감");
+        }
+        try {
+            return settleDay(day);
+        } finally {
+            running.unlock();
+        }
+    }
+
+    private SettlementResult settleDay(LocalDate day) {
         // 원천 승인 시각은 UTC로 저장되어 있으므로 한국 영업일 범위를 UTC로 바꿔 조회한다.
         LocalDateTime from = toUtc(day);
         LocalDateTime to = toUtc(day.plusDays(1));
@@ -83,6 +96,7 @@ public class MockPgSettlementService {
         int payments = 0;
         int insufficient = 0;
         BigDecimal amount = BigDecimal.ZERO;
+        List<BatchSummary> items = new java.util.ArrayList<>();
         // 가맹점 배치마다 PG 트랜잭션을 나눠 한 배치의 실패가 다른 배치에 영향을 주지 않게 한다.
         for (long merchant : merchants) {
             Batch batch;
@@ -99,9 +113,10 @@ public class MockPgSettlementService {
                 batches++;
                 payments += batch.count();
                 amount = amount.add(batch.amount());
+                items.add(new BatchSummary(batch.batchId(), batch.platformCode(), batch.count(), batch.amount()));
             }
         }
-        return new SettlementResult(batches, payments, amount, insufficient);
+        return new SettlementResult(batches, payments, amount, insufficient, List.copyOf(items));
     }
 
     /**
@@ -144,7 +159,7 @@ public class MockPgSettlementService {
         insertOutbox(ids.remittanceMessageId(), merchant.key(), "PG_REMITTANCE_COMPLETED",
             remittancePayload(merchant, ids, total));
         log.info("모의 PG 정산 배치 생성: {} 결제 {}건, 송금액 {}", ids.batchId(), payments.size(), total.toPlainString());
-        return new Batch(payments.size(), total);
+        return new Batch(ids.batchId(), merchant.platformCode(), payments.size(), total);
     }
 
     /**
@@ -269,7 +284,10 @@ public class MockPgSettlementService {
         }
     }
 
-    private record Batch(int count, BigDecimal amount) {}
+    private record Batch(String batchId, String platformCode, int count, BigDecimal amount) {}
+
+    /** 이번 실행에서 만든 가맹점 배치 한 건의 요약. */
+    public record BatchSummary(String batchId, String platformCode, int payments, BigDecimal amount) {}
 
     private static final class InsufficientFund extends RuntimeException {
         private InsufficientFund(String message) {
@@ -278,5 +296,10 @@ public class MockPgSettlementService {
     }
 
     /** 이번 실행에서 새로 만든 배치 수, 결제 수, 송금 총액과 잔액 부족으로 남긴 배치 수. */
-    public record SettlementResult(int batches, int payments, BigDecimal amount, int insufficient) {}
+    public record SettlementResult(int batches, int payments, BigDecimal amount, int insufficient,
+                                   List<BatchSummary> items) {
+        public SettlementResult(int batches, int payments, BigDecimal amount, int insufficient) {
+            this(batches, payments, amount, insufficient, List.of());
+        }
+    }
 }
