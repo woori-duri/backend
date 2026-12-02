@@ -1935,7 +1935,7 @@ class CorePayoutValidationTest {
             """, order, payment);
 
         // 3. 승인 내역을 만들어 지급 지시 금액과 검증된 수취계좌까지 연결한다.
-        long industry = insert("INSERT INTO bank_settlement_db.industry (industry_code, industry_name) VALUES (?, '테스트 업종')", code);
+        long industry = 1L;
         long platform = insert("""
             INSERT INTO bank_settlement_db.platform (platform_code, platform_name, industry_id, status, created_at)
             VALUES (?, '테스트 플랫폼', ?, 'ACTIVE', UTC_TIMESTAMP(3))

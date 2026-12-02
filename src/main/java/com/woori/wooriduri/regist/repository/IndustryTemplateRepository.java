@@ -18,6 +18,8 @@ public interface IndustryTemplateRepository
             Long industryId
     );
 
+    List<IndustryTemplate> findByIndustryIdAndVersionStartingWith(Long industryId, String versionPrefix);
+
     List<IndustryTemplate> findByIndustryIdAndStatus(
             Long industryId,
             String status

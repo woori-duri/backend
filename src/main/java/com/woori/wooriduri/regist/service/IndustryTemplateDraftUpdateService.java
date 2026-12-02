@@ -101,7 +101,8 @@ public class IndustryTemplateDraftUpdateService {
         long industryId = body == null ? -1 : body.path("industry_id").asLong(-1);
         String version = body == null ? "" : body.path("version").asText("");
         var industryNode = body == null ? mapper.createObjectNode() : body.path("industry");
-        if (version.isBlank() || version.length() > 64 || !version.startsWith("AI-")
+        if (version.isBlank() || version.length() > 64
+                || !(version.startsWith("AI-") || version.matches("[A-Z]{3}-PAYMENT-V\\d+"))
                 || industryNode.path("industry_id").asLong(-1) != industryId
                 || industryNode.path("industry_code").asText("").isBlank())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "업종 또는 초안 버전을 확인해 주세요.");
@@ -149,7 +150,7 @@ public class IndustryTemplateDraftUpdateService {
     @Transactional(readOnly = true)
     public List<Map<String, Object>> list() {
         return templates.findAll().stream()
-                .filter(template -> java.util.Set.of("IN_REVIEW", "APPROVED", "REJECTED")
+                .filter(template -> java.util.Set.of("DRAFT", "IN_REVIEW", "APPROVED", "REJECTED")
                         .contains(template.getStatus()))
                 .map(this::asResponse).toList();
     }

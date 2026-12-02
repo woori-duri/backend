@@ -13,17 +13,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.woori.wooriduri.regist.exception.GenerationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 @Service
 public class IndustryTemplateWriter {
     private final IndustryTemplateRepository templates;
     private final IndustryRepository industries;
-    private final JdbcTemplate bankJdbc;
-    public IndustryTemplateWriter(IndustryTemplateRepository templates, IndustryRepository industries,
-                                  @Qualifier("bankJdbcTemplate") JdbcTemplate bankJdbc) {
-        this.templates = templates; this.industries = industries; this.bankJdbc = bankJdbc;
+    public IndustryTemplateWriter(IndustryTemplateRepository templates, IndustryRepository industries) {
+        this.templates = templates; this.industries = industries;
     }
     /**
      * 담당자: 김수아
@@ -41,22 +37,13 @@ public class IndustryTemplateWriter {
     /**
      * 담당자: 김수아
      * 날짜: 2026-11-30
-     * 기능: AI 초안 검증이 끝난 업종만 팀 공통 ID로 생성하고 템플릿과 함께 저장합니다.
+     * 기능: 기존 업종을 확인한 뒤 해당 업종의 템플릿만 저장합니다.
      */
     @Transactional
     public IndustryTemplate save(Industry requested, IndustryTemplate template) {
-        Industry industry = industries.findByIndustryCode(requested.getIndustryCode()).orElseGet(() -> {
-            if (industries.existsById(requested.getIndustryId()))
-                throw new GenerationException("INDUSTRY_ID_CONFLICT", HttpStatus.CONFLICT,
-                        "팀 공통 업종 ID가 다른 업종에 사용 중입니다.");
-            // Team master IDs are assigned explicitly; JPA IDENTITY merge treats a missing ID as detached.
-            bankJdbc.update("INSERT INTO industry (industry_id, industry_code, industry_name, is_active) VALUES (?, ?, ?, ?)",
-                    requested.getIndustryId(), requested.getIndustryCode(), requested.getIndustryName(),
-                    requested.getIsActive());
-            return industries.findByIndustryCode(requested.getIndustryCode())
-                    .orElseThrow(() -> new GenerationException("INDUSTRY_NOT_FOUND", HttpStatus.NOT_FOUND,
-                            "생성한 업종을 다시 조회할 수 없습니다."));
-        });
+        Industry industry = industries.findByIndustryCode(requested.getIndustryCode())
+                .orElseThrow(() -> new GenerationException("INDUSTRY_NOT_FOUND", HttpStatus.NOT_FOUND,
+                        "등록된 업종을 찾을 수 없습니다."));
         if (!Boolean.TRUE.equals(industry.getIsActive())
                 || !industry.getIndustryId().equals(requested.getIndustryId())
                 || !industry.getIndustryName().equals(requested.getIndustryName()))

@@ -9,7 +9,9 @@ import com.woori.wooriduri.regist.client.ClaudeClient;
 import com.woori.wooriduri.regist.exception.GenerationException;
 import com.woori.wooriduri.regist.service.*;
 import com.woori.wooriduri.regist.repository.IndustryRepository;
+import com.woori.wooriduri.regist.repository.IndustryTemplateRepository;
 import com.woori.wooriduri.regist.entity.Industry;
+import com.woori.wooriduri.regist.entity.IndustryTemplate;
 import com.woori.wooriduri.regist.service.LawService;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -18,7 +20,6 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 
 @Service
 public class IndustryTemplateService {
@@ -38,11 +39,13 @@ public class IndustryTemplateService {
     private final AiResponseValidator validator;
     private final IndustryDraftDefaults defaults;
     private final ObjectMapper mapper;
+    private final IndustryTemplateRepository templates;
     public IndustryTemplateService(IndustryRepository industries, LawService laws, PromptBuilder prompts,
             ClaudeClient claude, TemplateSchema schema, AiResponseValidator validator,
-            IndustryDraftDefaults defaults, ObjectMapper mapper) {
+            IndustryDraftDefaults defaults, ObjectMapper mapper, IndustryTemplateRepository templates) {
         this.industries = industries; this.laws = laws; this.prompts = prompts; this.claude = claude;
         this.schema = schema; this.validator = validator; this.defaults = defaults; this.mapper = mapper;
+        this.templates = templates;
     }
     /**
      * 담당자: 김수아
@@ -58,6 +61,11 @@ public class IndustryTemplateService {
      * 날짜: 2026-12-01
      * 기능: 업종과 자연어 거래 설명으로 법령 기반 초안을 생성합니다.
      */
+    /**
+     * 담당자: 김수아
+     * 날짜: 2026-12-02
+     * 기능: 저장된 동일 업종 템플릿의 최대 버전을 조회해 다음 순번의 검토 초안을 생성합니다.
+     */
     public Map<String, Object> generate(String name, String description) {
         if (name == null || name.isBlank() || name.trim().length() > 100)
             throw new GenerationException("INVALID_REQUEST", HttpStatus.BAD_REQUEST, "업종명은 1~100자로 입력해주세요.");
@@ -65,19 +73,11 @@ public class IndustryTemplateService {
         IndustryDefinition definition = SUPPORTED_INDUSTRIES.get(industryName);
         if (definition == null)
             throw new GenerationException("INDUSTRY_NOT_SUPPORTED", HttpStatus.BAD_REQUEST, "팀 공통 업종 목록에 없는 업종입니다.");
-        var existingIndustry = industries.findByIndustryCode(definition.code());
-        if (existingIndustry.isEmpty() && industries.existsById(definition.id()))
-            throw new GenerationException("INDUSTRY_ID_CONFLICT", HttpStatus.CONFLICT,
-                    "팀 공통 업종 ID가 다른 업종에 사용 중입니다.");
-        Industry industry = existingIndustry.orElseGet(() -> {
-            Industry pending = new Industry();
-            pending.setIndustryId(definition.id());
-            pending.setIndustryCode(definition.code());
-            pending.setIndustryName(industryName);
-            pending.setIsActive(true);
-            return pending;
-        });
-        if (!industryName.equals(industry.getIndustryName()) || !Boolean.TRUE.equals(industry.getIsActive()))
+        Industry industry = industries.findByIndustryCode(definition.code())
+                .orElseThrow(() -> new GenerationException("INDUSTRY_NOT_FOUND", HttpStatus.NOT_FOUND,
+                        "등록된 업종을 찾을 수 없습니다."));
+        if (industry.getIndustryId() != definition.id() || !industryName.equals(industry.getIndustryName())
+                || !Boolean.TRUE.equals(industry.getIsActive()))
             throw new GenerationException("INDUSTRY_CONFLICT", HttpStatus.CONFLICT, "업종 코드의 이름 또는 활성 상태가 팀 공통 마스터와 다릅니다.");
         java.util.List<com.woori.wooriduri.regist.entity.Law> sources;
         try { sources = laws.getLawsByIndustryCode(industry.getIndustryCode()); }
@@ -93,7 +93,19 @@ public class IndustryTemplateService {
                         schema.forEvents(prompts.allowedEvents(industry.getIndustryCode()))),
                 sources, industry.getIndustryCode(), true);
         defaults.apply(draft, industry.getIndustryCode());
-        String version = "AI-" + UUID.randomUUID();
+        String versionPrefix = definition.code() + "-PAYMENT-V";
+        int nextVersion = templates.findByIndustryId(industry.getIndustryId())
+                .stream()
+                .map(IndustryTemplate::getVersion)
+                .filter(existing -> existing.startsWith(versionPrefix))
+                .map(existing -> existing.substring(versionPrefix.length()))
+                .filter(suffix -> suffix.matches("\\d+"))
+                .mapToInt(suffix -> {
+                    try { return Integer.parseInt(suffix); }
+                    catch (NumberFormatException ignored) { return 0; }
+                })
+                .max().orElse(0) + 1;
+        String version = versionPrefix + nextVersion;
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("industry_id", industry.getIndustryId());
         result.put("version", version); result.put("status", "DRAFT");

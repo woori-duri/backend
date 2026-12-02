@@ -11,6 +11,7 @@ import com.woori.wooriduri.regist.exception.GenerationException;
 import com.woori.wooriduri.regist.service.*;
 import com.woori.wooriduri.regist.repository.IndustryRepository;
 import com.woori.wooriduri.regist.entity.IndustryTemplate;
+import com.woori.wooriduri.regist.repository.IndustryTemplateRepository;
 import com.woori.wooriduri.regist.service.LawService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,33 +26,36 @@ class IndustryTemplateServiceTest {
     private final LawService laws=mock(LawService.class);
     private final ClaudeClient claude=mock(ClaudeClient.class);
     private final IndustryTemplateWriter writer=mock(IndustryTemplateWriter.class);
+    private final IndustryTemplateRepository templates=mock(IndustryTemplateRepository.class);
     private IndustryTemplateService service;
     @BeforeEach void setup() {
         var mapper=new ObjectMapper(); var props=new ClaudeProperties(); var schema=new TemplateSchema(mapper);
         service=new IndustryTemplateService(industries,laws,new PromptBuilder(mapper,props),claude,schema,
-                new AiResponseValidator(schema,props),new IndustryDraftDefaults(),mapper);
+                new AiResponseValidator(schema,props),new IndustryDraftDefaults(),mapper,templates);
         when(industries.findByIndustryCode("ACC")).thenReturn(Optional.of(AiFixtures.industry()));
         when(laws.getLawsByIndustryCode("ACC")).thenReturn(List.of(AiFixtures.law()));
     }
-    @Test void generatesDistinctDraftsWithoutSaving() {
+    @Test void generatesNextIndustryVersionWithoutSaving() {
         when(claude.generate(anyString(),any())).thenReturn(AiFixtures.json().toString());
-        var first=service.generate(" 숙박 "); var second=service.generate("숙박");
+        var first=service.generate(" 숙박 ");
+        var prior = new IndustryTemplate(); prior.setVersion("ACC-PAYMENT-V1");
+        when(templates.findByIndustryId(3L)).thenReturn(List.of(prior));
+        var second=service.generate("숙박");
         assertFalse(first.containsKey("template_id"));
         assertEquals("DRAFT", first.get("status"));
-        assertNotEquals(first.get("version"),second.get("version"));
+        assertEquals("ACC-PAYMENT-V1", first.get("version"));
+        assertEquals("ACC-PAYMENT-V2", second.get("version"));
         verifyNoInteractions(writer);
     }
     @Test void failureNeverSaves() {
         when(claude.generate(anyString(),any())).thenThrow(new GenerationException("UPSTREAM",HttpStatus.BAD_GATEWAY,"failed"));
         assertThrows(GenerationException.class,()->service.generate("숙박")); verifyNoInteractions(writer);
     }
-    @Test void missingMasterIndustryIsNotSavedByGeneration() {
+    @Test void missingMasterIndustryIsRejected() {
         when(industries.findByIndustryCode("ACC")).thenReturn(Optional.empty());
-        when(claude.generate(anyString(), any())).thenReturn(AiFixtures.pendingJson().toString());
-        var result = service.generate("숙박");
-        assertFalse(result.containsKey("template_id"));
-        assertEquals("ACC", ((Map<?, ?>) result.get("industry")).get("industry_code"));
-        verifyNoInteractions(writer);
+        assertEquals("INDUSTRY_NOT_FOUND",
+                assertThrows(GenerationException.class, () -> service.generate("숙박")).getCode());
+        verifyNoInteractions(claude, writer);
     }
     @Test void appliesExistingFallbackDefaultsWithoutSaving() {
         when(claude.generate(anyString(),any())).thenReturn(AiFixtures.pendingJson().toString());

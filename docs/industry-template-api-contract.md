@@ -6,13 +6,13 @@
 
 `POST /api/v1/industry-templates/generate`는 HTTP 201을 반환한다. 요청은 `{ "industry_name": "숙박", "description": "..." }`이며 `industry_name`은 필수 1~100자, `description`은 선택 4000자 이하다. 별칭 `industryName`도 요청에 허용된다. 지원 업종은 항공(AIR), 의약품(PHM), 숙박(ACC), 문화·공연(PRF), 여행(TRV), 배달(DLV)이다.
 
-응답의 공통 외곽 필드는 `template_id`, `industry_id`, `version`, `status`, `approved_by`, `approved_at`, `rejection_reason`, 템플릿 일곱 항목, `industry`, `laws`, `needs_review`다. 저장 상태는 `DRAFT`, 버전은 `AI-<UUID>`, 승인/반려 필드는 생성 직후 null, `needs_review`는 true다.
+응답의 공통 외곽 필드는 `template_id`, `industry_id`, `version`, `status`, `approved_by`, `approved_at`, `rejection_reason`, 템플릿 일곱 항목, `industry`, `laws`, `needs_review`다. 저장 상태는 `DRAFT`, 버전은 업종 코드 기반 순차 식별자(예: `PHM-PAYMENT-V1`, `PHM-PAYMENT-V2`), 승인/반려 필드는 생성 직후 null, `needs_review`는 true다.
 
 ```json
 {
   "template_id": 123,
   "industry_id": 3,
-  "version": "AI-<UUID>",
+  "version": "PHM-PAYMENT-V1",
   "status": "DRAFT",
   "approved_by": null,
   "approved_at": null,
