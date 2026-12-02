@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-02
+ * 날짜: 2026-12-03
  * 기능: 일일 정산 요청의 중복 방지와 빈 요청 롤백을 검증합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -59,7 +59,8 @@ class SettlementRequestServiceTest {
         when(repository.findCandidatePlatformIds()).thenReturn(List.of(7L));
         when(repository.lockPlatform(7L)).thenReturn(true);
         when(repository.findRequest(7L, "AUTO-20261202"))
-            .thenReturn(new ExistingRequest(11L, null, "PROCESSING"));
+            // 이전 명세: new ExistingRequest(11L, null, "PROCESSING")
+            .thenReturn(new ExistingRequest(11L, "PROCESSING"));
         when(repository.insertPendingItems(7L, 11L)).thenReturn(2);
 
         assertEquals(new SettlementRequestService.Result(0, 2),
@@ -90,7 +91,8 @@ class SettlementRequestServiceTest {
         when(repository.findCandidatePlatformIds()).thenReturn(List.of(7L));
         when(repository.lockPlatform(7L)).thenReturn(true);
         when(repository.findRequest(7L, "AUTO-20261202"))
-            .thenReturn(new ExistingRequest(11L, null, "COMPLETED"));
+            // 이전 명세: new ExistingRequest(11L, null, "COMPLETED")
+            .thenReturn(new ExistingRequest(11L, "COMPLETED"));
 
         assertEquals(new SettlementRequestService.Result(0, 0),
             service.createDailyRequests(LocalDate.of(2026, 12, 2)));

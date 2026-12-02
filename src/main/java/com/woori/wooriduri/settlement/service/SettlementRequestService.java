@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-02
+ * 날짜: 2026-12-03
  * 기능: 완료·미취소 거래를 플랫폼별 일일 정산 요청과 심사 대기 항목으로 묶습니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -58,13 +58,18 @@ public class SettlementRequestService {
         return new Result(requests, items);
     }
 
-    /** 플랫폼 잠금 아래 최신 후보를 다시 평가하고 요청과 항목을 함께 반영합니다. */
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-03
+     * 기능: 플랫폼 잠금 아래 요청 상태만 확인하여 일일 요청과 대기 항목을 함께 반영합니다.
+     */
     private Result createForPlatform(long platformId, String reference, TransactionStatus transactionStatus) {
         if (!repository.lockPlatform(platformId)) {
             return new Result(0, 0);
         }
         var existing = repository.findRequest(platformId, reference);
-        if (existing != null && (existing.messageId() != null || !"PROCESSING".equals(existing.status()))) {
+        // 이전 명세: existing.messageId() != null도 검사했으나 해당 컬럼은 제거되었다.
+        if (existing != null && !"PROCESSING".equals(existing.status())) {
             return new Result(0, 0);
         }
         boolean newRequest = existing == null;
