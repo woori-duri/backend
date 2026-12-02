@@ -318,9 +318,9 @@ class CoreDepositQueryTest {
         long settlementAccount = insertedId();
         jdbc.update("""
             INSERT INTO bank_settlement_db.settlement_request
-                (message_id, platform_id, external_request_id, received_at, status)
-            VALUES (?, ?, ?, UTC_TIMESTAMP(3), 'PROCESSING')
-            """, messageId, platformId, source);
+                (platform_id, external_request_id, received_at, status)
+            VALUES (?, ?, UTC_TIMESTAMP(3), 'PROCESSING')
+            """, platformId, source);
         long requestId = insertedId();
         jdbc.update("""
             INSERT INTO bank_interface_db.interface_platform_order

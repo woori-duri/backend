@@ -20,13 +20,11 @@ CREATE DATABASE IF NOT EXISTS `bank_core_db`
 -- 01-settlement-tables.sql
 CREATE TABLE `bank_settlement_db`.`settlement_request` (
   `request_id` BIGINT NOT NULL AUTO_INCREMENT,
-  `message_id` BIGINT NOT NULL,
   `platform_id` BIGINT NOT NULL,
   `external_request_id` VARCHAR(100) NOT NULL,
   `received_at` DATETIME(3) NOT NULL,
   `status` VARCHAR(16) NOT NULL,
   PRIMARY KEY (`request_id`),
-  UNIQUE KEY `uk_settlement_request_01` (message_id),
   UNIQUE KEY `uk_settlement_request_02` (platform_id,external_request_id),
   CONSTRAINT `chk_settlement_request_01` CHECK (status IN ('RECEIVED','PROCESSING','COMPLETED','HELD'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -776,10 +774,6 @@ CREATE TABLE bank_core_db.core_refund_request (
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 -- 05-foreign-keys.sql
-ALTER TABLE `bank_settlement_db`.`settlement_request`
-  ADD CONSTRAINT `fk_settlement_request_f5a918c7` FOREIGN KEY (`message_id`)
-  REFERENCES `bank_interface_db`.`interface_message` (`message_id`);
-
 ALTER TABLE `bank_settlement_db`.`settlement_request`
   ADD CONSTRAINT `fk_settlement_request_ec800bc4` FOREIGN KEY (`platform_id`)
   REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
