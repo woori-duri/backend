@@ -1,4 +1,9 @@
 -- 개발용 가상 입력 데이터 | 신규 빈 DB에 1회 실행
+-- 02는 업종 6건, 플랫폼 12건, 입점사 36건 및 계좌/사용자/PG 연계 마스터의 단일 초기 적재 파일이다.
+-- 05_seed_air_phm_templates.sql에서만 항공/의약품 플랫폼 1001~1004 및 소속 입점사를 ACTIVE로 전환한다.
+-- user_id=1(BANK_ADMIN)은 05 템플릿 승인자의 FK 대상이다. 기존 계좌 암호문/해시 및 사용자 해시는 그대로 유지한다.
+-- interface_platform은 별도 PG 연계 설정이다. 05의 입점사 지급 정책을 직접 복사하지 않는다.
+-- 현재 대외계 DDL은 MONTHLY를 표현하지 못하므로 PHM 월 단위 계약 주기를 이 테이블에 억지로 저장하지 않는다.
 SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
 SET time_zone = '+00:00';
 USE `bank_settlement_db`;
