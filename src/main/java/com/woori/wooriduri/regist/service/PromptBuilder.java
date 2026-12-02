@@ -44,7 +44,7 @@ public class PromptBuilder {
             수취인 계좌번호는 요구하지 않는다. selected에는 PLATFORM을 기본 선택하고 공급자 후보는 담당자가 추가 선택한다.
             confirm_rule은 여섯 업종 모두 법령상 직접 규정이 있으면 LAW_REQUIREMENT와 law_ids, 요약 근거를 반환한다. 분쟁 기준을 거래 확정 의무로 오인하지 않는다.
             source는 PG 또는 PLATFORM이다. PG는 event PAYMENT_APPROVED, PLATFORM은 CHECKOUT 등 알려진 코드 또는 '체크인', '납품 검수 완료'처럼 100자 이내의 구체적인 시점을 반환할 수 있다.
-            법령에서 거래 확정 시점을 확인하지 못하면 source와 event를 null로 둔다. 정산 지급기한과 거래 확정 시점을 혼동하지 않는다.
+            법령에서 정산 기준 시점을 확인하지 못하면 source와 event를 null로 둔다. 정산 지급기한과 정산 기준 시점을 혼동하지 않는다.
             settlement_cycle.frequency는 DAILY, WEEKLY, TWICE_MONTHLY, MONTHLY, AFTER_EVENT, CONTRACTUAL 중 하나다. 지급 요일은 MONDAY~SUNDAY, 매월 지급일은 1~31이다.
             payout_week_offset은 주간 마감일이 속한 주부터 지급 주까지의 차이다(다음 주는 1). 고정 지급일만 있으면 payout_days와 day_type은 null로 둔다.
             거래 확정 이벤트는 confirm_rule에만 작성한다. settlement_cycle에는 지급 일정만 작성한다.

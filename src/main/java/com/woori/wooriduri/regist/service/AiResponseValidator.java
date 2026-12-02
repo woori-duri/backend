@@ -544,7 +544,7 @@ public class AiResponseValidator {
         boolean validEvent = "PG".equals(source) ? "PAYMENT_APPROVED".equals(event)
                 : "PLATFORM".equals(source) && !event.isBlank() && event.length() <= 100;
         if (!validEvent || (!legal && !recommendation))
-            makePending(confirm, "거래 확정 시점을 제안할 근거가 부족합니다.");
+            makePending(confirm, "정산 기준 시점을 제안할 근거가 부족합니다.");
         else confirm.put("event", event);
     }
 

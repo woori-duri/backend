@@ -296,6 +296,38 @@ public class PlatformRegistrationLookupService {
         return findMerchants(((Number) platforms.get(0).get("platform_id")).longValue());
     }
 
+    /**
+     * 담당자: 김수아
+     * 날짜: 2026-12-02
+     * 기능: 은행 입점사 관리 화면에 실제 merchant 테이블의 전체 입점사와 계좌 확인 상태를 제공합니다.
+     */
+    public List<Map<String, Object>> findAllMerchants() {
+        return bankJdbc.query(
+                "SELECT m.merchant_id, m.platform_id, p.platform_name, m.merchant_name, m.merchant_code, " +
+                        "m.external_merchant_id, m.status, m.settlement_account_id, " +
+                        "COALESCE(a.is_verified, 0) AS account_is_verified " +
+                        "FROM bank_settlement_db.merchant m " +
+                        "JOIN bank_settlement_db.platform p ON p.platform_id = m.platform_id " +
+                        "LEFT JOIN bank_settlement_db.settlement_account a " +
+                "ON a.account_id = m.settlement_account_id " +
+                "WHERE EXISTS (SELECT 1 FROM bank_settlement_db.platform_template t " +
+                "WHERE t.platform_id = m.platform_id AND t.status = 'APPROVED') " +
+                        "ORDER BY p.platform_name, m.merchant_name, m.merchant_id",
+                (rs, rowNum) -> {
+                    Map<String, Object> merchant = new LinkedHashMap<>();
+                    merchant.put("merchant_id", rs.getLong("merchant_id"));
+                    merchant.put("platform_id", rs.getLong("platform_id"));
+                    merchant.put("platform_name", rs.getString("platform_name"));
+                    merchant.put("merchant_name", rs.getString("merchant_name"));
+                    merchant.put("merchant_code", rs.getString("merchant_code"));
+                    merchant.put("external_merchant_id", rs.getString("external_merchant_id"));
+                    merchant.put("status", rs.getString("status"));
+                    merchant.put("settlement_account_id", rs.getObject("settlement_account_id"));
+                    merchant.put("account_is_verified", rs.getBoolean("account_is_verified"));
+                    return merchant;
+                });
+    }
+
     public List<Map<String, Object>> findBankPlatforms(String name) {
         if (name == null || name.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "플랫폼명을 확인해 주세요.");
         return bankJdbc.queryForList(

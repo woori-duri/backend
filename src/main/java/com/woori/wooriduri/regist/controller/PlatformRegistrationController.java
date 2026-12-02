@@ -77,6 +77,11 @@ public class PlatformRegistrationController {
         return lookup.findMerchantsByName(name);
     }
 
+    @GetMapping("/bank-platforms/merchants/all")
+    public List<Map<String, Object>> allBankMerchants() {
+        return lookup.findAllMerchants();
+    }
+
     @GetMapping("/bank-platforms")
     public List<Map<String, Object>> bankPlatforms(@RequestParam String name) {
         return lookup.findBankPlatforms(name);
