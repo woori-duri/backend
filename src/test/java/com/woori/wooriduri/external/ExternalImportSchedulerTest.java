@@ -54,6 +54,28 @@ class ExternalImportSchedulerTest {
     }
 
     @Test
+    void initialPositionComesFromAlreadyCollectedBankDataNotSourceEnd() {
+        when(trades.collectNewOrders(eq(100L), any())).thenReturn(100L);
+        when(trades.collectNewPayments(eq(200L), any())).thenReturn(200L);
+        when(trades.collectedOrderId()).thenReturn(0L);
+        when(trades.collectedPaymentId()).thenReturn(0L);
+        var orderStart = org.mockito.ArgumentCaptor.forClass(java.util.function.LongSupplier.class);
+        var paymentStart = org.mockito.ArgumentCaptor.forClass(java.util.function.LongSupplier.class);
+
+        scheduler.collect();
+
+        verify(checkpoints).loadOrInitialize(eq(Stream.PLATFORM_ORDER), orderStart.capture());
+        verify(checkpoints).loadOrInitialize(eq(Stream.PG_PAYMENT), paymentStart.capture());
+        // 은행이 초기화되어 수집분이 없으면 원천 끝이 아니라 0부터 다시 수집한다.
+        org.junit.jupiter.api.Assertions.assertEquals(0L, orderStart.getValue().getAsLong());
+        org.junit.jupiter.api.Assertions.assertEquals(0L, paymentStart.getValue().getAsLong());
+        verify(trades).collectedOrderId();
+        verify(trades).collectedPaymentId();
+        verify(trades, never()).latestOrderId();
+        verify(trades, never()).latestPaymentId();
+    }
+
+    @Test
     void failedStepDoesNotMoveCheckpointOrStopLaterSteps() {
         when(trades.collectNewOrders(eq(100L), any())).thenThrow(new IllegalStateException("원천 조회 실패"));
         when(trades.collectNewPayments(eq(200L), any())).thenReturn(210L);

@@ -53,9 +53,9 @@ public class ExternalImportScheduler {
     public void collect() {
         // 결제를 명세보다 먼저 수집해 같은 주기 안에서 명세 상세가 결제를 찾을 수 있게 한다.
         LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
-        step("플랫폼 주문", () -> collectNew(Stream.PLATFORM_ORDER, trades::latestOrderId,
+        step("플랫폼 주문", () -> collectNew(Stream.PLATFORM_ORDER, trades::collectedOrderId,
             after -> trades.collectNewOrders(after, nowUtc)));
-        step("PG 결제", () -> collectNew(Stream.PG_PAYMENT, trades::latestPaymentId,
+        step("PG 결제", () -> collectNew(Stream.PG_PAYMENT, trades::collectedPaymentId,
             after -> trades.collectNewPayments(after, nowUtc)));
         step("PG 정산명세", () -> {
             var result = batches.collect();
@@ -76,12 +76,12 @@ public class ExternalImportScheduler {
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-02
-     * 기능: 저장된 수집 위치 이후의 신규 원천만 수집하고 성공한 경우에만 수집 위치를 앞으로 옮깁니다.
+     * 기능: 저장된 수집 위치 이후의 신규 원천만 수집하고, 위치가 없으면 은행에 이미 수집된 최대 원천 번호부터 시작합니다.
      */
-    private void collectNew(Stream stream, java.util.function.LongSupplier latest,
+    private void collectNew(Stream stream, java.util.function.LongSupplier collected,
             java.util.function.LongUnaryOperator collector) {
-        // 최초 실행은 현재 원천 끝을 시작 위치로 잡는다. 기존 목데이터는 수동 수집으로 이미 반영되어 있다.
-        long after = checkpoints.loadOrInitialize(stream, latest);
+        // 최초 실행은 은행 대외계에 이미 수집된 위치부터 시작한다. 은행 DB가 초기화되었으면 0부터 전체를 다시 수집한다.
+        long after = checkpoints.loadOrInitialize(stream, collected);
         long next = collector.applyAsLong(after);
         if (next > after) {
             checkpoints.advance(stream, next);

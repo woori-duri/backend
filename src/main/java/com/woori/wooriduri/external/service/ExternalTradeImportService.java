@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: 플랫폼 주문과 PG 결제를 전체 또는 신규 범위로 읽어 은행 대외계에 저장합니다.
+ * 날짜: 2026-12-02
+ * 기능: 플랫폼 주문과 PG 결제를 전체 또는 신규 범위로 읽어 은행 대외계에 저장하고 이미 수집한 원천 위치를 알려 줍니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -88,6 +88,29 @@ public class ExternalTradeImportService {
 
     public long latestPaymentId() {
         return pg.queryForObject("SELECT COALESCE(MAX(transaction_id), 0) FROM pg_db.pg_transaction", Long.class);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-02
+     * 기능: 은행 대외계에 이미 수집된 플랫폼 주문의 최대 원천 번호를 자동 수집 시작점으로 반환합니다.
+     */
+    public long collectedOrderId() {
+        return collectedSourceId("PLATFORM", "PLATFORM_ORDER");
+    }
+
+    public long collectedPaymentId() {
+        return collectedSourceId("PG", "PG_PAYMENT");
+    }
+
+    private long collectedSourceId(String peerType, String messageType) {
+        // external_id는 "원천 행 번호:수정 차수" 형식이다. 은행 DB가 초기화되어 수집분이 없으면 0부터 다시 수집한다.
+        // 원천만 초기화되어 번호가 은행 기록보다 작아진 경우는 수동 전체 수집으로 맞춘다.
+        return bank.queryForObject("""
+            SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(external_id, ':', 1) AS UNSIGNED)), 0)
+            FROM bank_interface_db.interface_message
+            WHERE direction = 'IN' AND peer_type = ? AND message_type = ?
+            """, Long.class, peerType, messageType);
     }
 
     public long collectNewOrders(long after, LocalDateTime throughUtc) {
