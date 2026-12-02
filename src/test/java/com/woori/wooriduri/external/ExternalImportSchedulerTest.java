@@ -1,13 +1,17 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-02
- * 기능: 자동 수집 스케줄러가 수집 위치를 성공 시에만 옮기고 단계별 실패를 격리하는지 검증합니다.
+ * 기능: 자동 수집 스케줄러가 수집 위치를 성공 시에만 옮기고 단계별 실패를 격리하며 환불 단계를 순서대로 실행하는지 검증합니다.
  */
 package com.woori.wooriduri.external;
 
 import java.util.List;
 
+import com.woori.wooriduri.external.service.ExternalRefundDeliveryService;
+import com.woori.wooriduri.external.service.ExternalRefundImportService;
+import com.woori.wooriduri.external.service.ExternalRefundReplyService;
 import com.woori.wooriduri.external.service.ExternalTradeCheckpointService;
+import com.woori.wooriduri.external.service.MockPgCustomerRefundService;
 import com.woori.wooriduri.external.service.ExternalTradeCheckpointService.Stream;
 import com.woori.wooriduri.external.service.ExternalTradeImportService;
 import com.woori.wooriduri.external.service.PgBatchImportService;
@@ -30,11 +34,20 @@ class ExternalImportSchedulerTest {
     private final PgBatchImportService batches = mock(PgBatchImportService.class);
     private final PgRemittanceImportService remittances = mock(PgRemittanceImportService.class);
     private final PgBatchReadinessService readiness = mock(PgBatchReadinessService.class);
-    private final ExternalImportScheduler scheduler =
-        new ExternalImportScheduler(trades, checkpoints, batches, remittances, readiness);
+    private final ExternalRefundImportService refunds = mock(ExternalRefundImportService.class);
+    private final ExternalRefundReplyService replies = mock(ExternalRefundReplyService.class);
+    private final ExternalRefundDeliveryService delivery = mock(ExternalRefundDeliveryService.class);
+    private final MockPgCustomerRefundService mockPgRefund = mock(MockPgCustomerRefundService.class);
+    private final ExternalImportScheduler scheduler = scheduler(false);
+
+    private ExternalImportScheduler scheduler(boolean mockPgRefundEnabled) {
+        return new ExternalImportScheduler(trades, checkpoints, batches, remittances, readiness,
+            refunds, replies, delivery, mockPgRefund, mockPgRefundEnabled);
+    }
 
     @BeforeEach
     void setUp() {
+        when(delivery.deliver()).thenReturn(new ExternalRefundDeliveryService.DeliveryResult(0, 0));
         when(checkpoints.loadOrInitialize(eq(Stream.PLATFORM_ORDER), any())).thenReturn(100L);
         when(checkpoints.loadOrInitialize(eq(Stream.PG_PAYMENT), any())).thenReturn(200L);
         when(batches.collect()).thenReturn(new PgBatchImportService.ImportResult(0, 0, 0));
@@ -87,5 +100,36 @@ class ExternalImportSchedulerTest {
         verify(batches).collect();
         verify(remittances).collect();
         verify(readiness).findReadyBatches();
+    }
+
+    @Test
+    void runsRefundStepsAfterTradeAndRemittanceInOrder() {
+        when(trades.collectNewOrders(eq(100L), any())).thenReturn(100L);
+        when(trades.collectNewPayments(eq(200L), any())).thenReturn(200L);
+
+        scheduler.collect();
+
+        var order = org.mockito.Mockito.inOrder(remittances, refunds, replies, delivery);
+        order.verify(remittances).collect();
+        order.verify(refunds).collectRequests();
+        order.verify(refunds).collectResults();
+        order.verify(replies).enqueue();
+        order.verify(delivery).deliver();
+        // 시연 옵션이 꺼져 있으면 모의 PG 고객 환불 결과를 만들지 않는다.
+        verify(mockPgRefund, never()).generateResults();
+    }
+
+    @Test
+    void refundFailureDoesNotStopLaterRefundSteps() {
+        when(trades.collectNewOrders(eq(100L), any())).thenReturn(100L);
+        when(trades.collectNewPayments(eq(200L), any())).thenReturn(200L);
+        org.mockito.Mockito.doThrow(new IllegalStateException("원천 조회 실패")).when(refunds).collectRequests();
+
+        scheduler(true).collect();
+
+        verify(refunds, org.mockito.Mockito.times(2)).collectResults();
+        verify(replies).enqueue();
+        verify(delivery).deliver();
+        verify(mockPgRefund).generateResults();
     }
 }

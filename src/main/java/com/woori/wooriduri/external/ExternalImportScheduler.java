@@ -1,21 +1,26 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-02
- * 기능: 옵션이 켜지면 주기마다 플랫폼 주문·PG 결제 신규분, PG 정산명세, PG 송금 완료를 차례로 대외계에 수집합니다.
+ * 기능: 옵션이 켜지면 주기마다 플랫폼 주문·PG 결제 신규분, PG 정산명세, PG 송금 완료와 환불 요청·결과·회신을 차례로 처리합니다.
  */
 package com.woori.wooriduri.external;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 
+import com.woori.wooriduri.external.service.ExternalRefundDeliveryService;
+import com.woori.wooriduri.external.service.ExternalRefundImportService;
+import com.woori.wooriduri.external.service.ExternalRefundReplyService;
 import com.woori.wooriduri.external.service.ExternalTradeCheckpointService;
 import com.woori.wooriduri.external.service.ExternalTradeCheckpointService.Stream;
 import com.woori.wooriduri.external.service.ExternalTradeImportService;
+import com.woori.wooriduri.external.service.MockPgCustomerRefundService;
 import com.woori.wooriduri.external.service.PgBatchImportService;
 import com.woori.wooriduri.external.service.PgBatchReadinessService;
 import com.woori.wooriduri.external.service.PgRemittanceImportService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -33,14 +38,27 @@ public class ExternalImportScheduler {
     private final PgBatchImportService batches;
     private final PgRemittanceImportService remittances;
     private final PgBatchReadinessService readiness;
+    private final ExternalRefundImportService refunds;
+    private final ExternalRefundReplyService replies;
+    private final ExternalRefundDeliveryService delivery;
+    private final MockPgCustomerRefundService mockPgRefund;
+    private final boolean mockPgRefundEnabled;
 
     public ExternalImportScheduler(ExternalTradeImportService trades, ExternalTradeCheckpointService checkpoints,
-            PgBatchImportService batches, PgRemittanceImportService remittances, PgBatchReadinessService readiness) {
+            PgBatchImportService batches, PgRemittanceImportService remittances, PgBatchReadinessService readiness,
+            ExternalRefundImportService refunds, ExternalRefundReplyService replies,
+            ExternalRefundDeliveryService delivery, MockPgCustomerRefundService mockPgRefund,
+            @Value("${app.external.mock-pg-refund.enabled:false}") boolean mockPgRefundEnabled) {
         this.trades = trades;
         this.checkpoints = checkpoints;
         this.batches = batches;
         this.remittances = remittances;
         this.readiness = readiness;
+        this.refunds = refunds;
+        this.replies = replies;
+        this.delivery = delivery;
+        this.mockPgRefund = mockPgRefund;
+        this.mockPgRefundEnabled = mockPgRefundEnabled;
     }
 
     /**
@@ -69,6 +87,23 @@ public class ExternalImportScheduler {
                 log.warn("자동 수집 PG 송금: 처리 불가 {}", result.rejected());
             }
         });
+        // 환불은 원결제·주문과 송금 반영 여부를 참조하므로 거래·송금 수집 뒤에 처리한다.
+        step("환불 요청", refunds::collectRequests);
+        step("환불 결과", refunds::collectResults);
+        step("환불 회신 생성", replies::enqueue);
+        step("환불 회신 전달", () -> {
+            var result = delivery.deliver();
+            if (result.retry() > 0) {
+                log.warn("자동 수집 환불 회신: 수신 확인 {}, 재시도 {}", result.acknowledged(), result.retry());
+            }
+        });
+        if (mockPgRefundEnabled) {
+            // 시연 옵션을 켠 경우에만 PG의 고객 환불 결과를 모의 생성하고 같은 주기에 다시 수집한다.
+            step("모의 PG 고객 환불", () -> {
+                mockPgRefund.generateResults();
+                refunds.collectResults();
+            });
+        }
         step("정산 가능 배치 확인", () -> log.info("자동 수집 완료. 정산 가능 PG 배치 {}건",
             readiness.findReadyBatches().size()));
     }
