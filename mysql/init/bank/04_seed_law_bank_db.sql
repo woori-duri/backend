@@ -1,7 +1,7 @@
 /**
  * 담당자: 김수아
  * 날짜: 2026-11-29
- * 기능: 팀 공통 업종 코드와 업종별 정산 법령 근거를 적재하는 seed.sql
+ * 기능: 02 마스터 적재 이후 업종별 정산 법령 근거를 적재하는 seed.sql
  */
 -- AI 초안의 업종별 입력과 근거 선택 메모. 이 부분은 데이터베이스에 적재되지 않습니다.
 -- 숙박: 판매·중개 당사자, 숙소 계좌, 인원 추가비용, 체크아웃 증빙, 지급 D+N, 성수기·귀책 취소, 보류 권한 확인.
@@ -47,42 +47,18 @@ SET NAMES utf8mb4;
 SELECT DATABASE() AS selected_schema;
 SHOW CREATE TABLE bank_settlement_db.industry;
 SHOW CREATE TABLE bank_settlement_db.law;
--- 팀 공통 마스터 INDUSTRY 시트: ID와 3자리 코드를 함께 고정합니다.
--- 초기 적재는 AIR(1), PHM(2)만 합니다. ACC(3), PRF(4), TRV(5), DLV(6)은
--- 업종 템플릿 초안이 성공적으로 생성될 때 백엔드가 함께 적재합니다.
--- 기존 긴 코드가 팀 마스터의 동일 ID에 있을 때만 코드와 이름을 전환합니다.
--- 다른 ID에 있으면 PK 충돌로 중단하며 참조 ID를 자동 재배정하지 않습니다.
+-- 업종/플랫폼/입점사/계좌/사용자 마스터는 02_seed_bank_db.sql에서 전량 적재한다.
+-- 이 파일은 마스터를 중복 INSERT/UPDATE하지 않는다. 아래 조회는 05 실행 전 참조값 확인용이다.
 SELECT industry_id, industry_code, industry_name, is_active
-FROM bank_settlement_db.industry WHERE industry_id BETWEEN 1 AND 6
-   OR industry_code IN ('AIR','PHM','ACC','PRF','TRV','DLV') ORDER BY industry_id;
-UPDATE bank_settlement_db.industry
-SET industry_code = CASE industry_id
-      WHEN 1 THEN 'AIR' WHEN 2 THEN 'PHM' WHEN 3 THEN 'ACC'
-      WHEN 4 THEN 'PRF' WHEN 5 THEN 'TRV' WHEN 6 THEN 'DLV' END,
-    industry_name = CASE industry_id
-      WHEN 1 THEN '항공' WHEN 2 THEN '의약품' WHEN 3 THEN '숙박'
-      WHEN 4 THEN '문화·공연' WHEN 5 THEN '여행' WHEN 6 THEN '배달' END
-WHERE (industry_id = 1 AND industry_code IN ('AIRLINE','AIR'))
-   OR (industry_id = 2 AND industry_code IN ('PHARMA','PHM'))
-   OR (industry_id = 3 AND industry_code IN ('ACCOMMODATION','ACC'))
-   OR (industry_id = 4 AND industry_code IN ('CULTURE','PRF'))
-   OR (industry_id = 5 AND industry_code IN ('TRAVEL','TRV'))
-   OR (industry_id = 6 AND industry_code IN ('DELIVERY','DLV'));
-INSERT INTO bank_settlement_db.industry (industry_id, industry_code, industry_name, is_active)
-SELECT v.industry_id, v.industry_code, v.industry_name, 1
-FROM (
-  SELECT 1 AS industry_id, 'AIR' AS industry_code, '항공' AS industry_name UNION ALL
-  SELECT 2, 'PHM', '의약품'
-) v
-WHERE NOT EXISTS (SELECT 1 FROM bank_settlement_db.industry i WHERE i.industry_code = v.industry_code);
-SELECT v.industry_id AS expected_id, v.industry_code AS expected_code,
-       v.industry_name AS expected_name, i.industry_id AS actual_id,
-       i.industry_name AS actual_name, i.is_active
-FROM (
-  SELECT 1 AS industry_id, 'AIR' AS industry_code, '항공' AS industry_name UNION ALL
-  SELECT 2, 'PHM', '의약품'
-) v LEFT JOIN bank_settlement_db.industry i ON i.industry_code = v.industry_code
-ORDER BY v.industry_id;
+FROM bank_settlement_db.industry WHERE industry_id BETWEEN 1 AND 6 ORDER BY industry_id;
+SELECT p.platform_id, p.platform_code, p.industry_id, p.status, COUNT(m.merchant_id) AS merchant_rows
+FROM bank_settlement_db.platform p
+LEFT JOIN bank_settlement_db.merchant m ON m.platform_id=p.platform_id
+WHERE p.platform_id BETWEEN 1001 AND 1004
+GROUP BY p.platform_id,p.platform_code,p.industry_id,p.status ORDER BY p.platform_id;
+SELECT user_id, role, is_active FROM bank_settlement_db.user_account WHERE user_id=1;
+-- 예상: AIR(1), PHM(2), 플랫폼 1001~1004 각각 입점사 3개, user_id=1 BANK_ADMIN.
+
 -- 법령 category도 동일 코드로 옮깁니다. law_id와 템플릿의 law_refs는 그대로 보존됩니다.
 -- 새 코드로 동일 UNIQUE 키가 이미 존재하면 중복 키 오류로 중단하고 수동 검토합니다.
 SELECT category, COUNT(*) AS rows_before_code_change
@@ -95,53 +71,6 @@ SET category = CASE category
   WHEN 'ACCOMMODATION' THEN 'ACC' WHEN 'CULTURE' THEN 'PRF'
   WHEN 'TRAVEL' THEN 'TRV' WHEN 'DELIVERY' THEN 'DLV' END
 WHERE category IN ('AIRLINE','PHARMA','ACCOMMODATION','CULTURE','TRAVEL','DELIVERY');
--- Initial AIR/PHM reference rows from the teammate PLATFORM and MERCHANT sheets.
--- The workbook does not supply status or creation time; new rows use DRAFT and NOW(3).
-INSERT INTO bank_settlement_db.platform
-  (platform_id, platform_code, platform_name, industry_id, settlement_account_id, status, created_at)
-SELECT v.platform_id, v.platform_code, v.platform_name, v.industry_id, NULL, 'DRAFT', NOW(3)
-FROM (
-  SELECT 1001 AS platform_id, 'PLT-AIR-001' AS platform_code, '두리항공' AS platform_name, 1 AS industry_id
-  UNION ALL SELECT 1002, 'PLT-AIR-002', '하늘투어', 1
-  UNION ALL SELECT 1003, 'PLT-PHM-001', '두리메디', 2
-  UNION ALL SELECT 1004, 'PLT-PHM-002', '메디링크', 2
-) v
-WHERE NOT EXISTS (SELECT 1 FROM bank_settlement_db.platform p WHERE p.platform_code = v.platform_code);
-SELECT platform_id, platform_code, platform_name, industry_id, status
-FROM bank_settlement_db.platform WHERE platform_code IN ('PLT-AIR-001','PLT-AIR-002','PLT-PHM-001','PLT-PHM-002')
-ORDER BY platform_id;
-INSERT INTO bank_settlement_db.merchant
-  (merchant_id, platform_id, external_merchant_id, merchant_code, merchant_name,
-   settlement_account_id, status, created_at)
-SELECT v.merchant_id, v.platform_id, v.external_merchant_id, v.merchant_code,
-       v.merchant_name, NULL, 'DRAFT', NOW(3)
-FROM (
-  SELECT 10001 AS merchant_id, 1001 AS platform_id, 'MCT-AIR-001-001' AS merchant_code, 'SEL-AIR-001-001' AS external_merchant_id, '두리스카이항공' AS merchant_name
-  UNION ALL SELECT 10002, 1001, 'MCT-AIR-001-002', 'SEL-AIR-001-002', '두리블루항공'
-  UNION ALL SELECT 10003, 1001, 'MCT-AIR-001-003', 'SEL-AIR-001-003', '두리윈드항공'
-  UNION ALL SELECT 10004, 1002, 'MCT-AIR-002-001', 'SEL-AIR-002-001', '하늘스타항공'
-  UNION ALL SELECT 10005, 1002, 'MCT-AIR-002-002', 'SEL-AIR-002-002', '하늘웨이항공'
-  UNION ALL SELECT 10006, 1002, 'MCT-AIR-002-003', 'SEL-AIR-002-003', '하늘플라이항공'
-  UNION ALL SELECT 10007, 1003, 'MCT-PHM-001-001', 'SEL-PHM-001-001', '두리제약'
-  UNION ALL SELECT 10008, 1003, 'MCT-PHM-001-002', 'SEL-PHM-001-002', '두리팜'
-  UNION ALL SELECT 10009, 1003, 'MCT-PHM-001-003', 'SEL-PHM-001-003', '두리의약유통'
-  UNION ALL SELECT 10010, 1004, 'MCT-PHM-002-001', 'SEL-PHM-002-001', '링크제약'
-  UNION ALL SELECT 10011, 1004, 'MCT-PHM-002-002', 'SEL-PHM-002-002', '링크팜'
-  UNION ALL SELECT 10012, 1004, 'MCT-PHM-002-003', 'SEL-PHM-002-003', '링크의약유통'
-) v
-WHERE NOT EXISTS (SELECT 1 FROM bank_settlement_db.merchant m
-                  WHERE m.platform_id = v.platform_id AND m.merchant_code = v.merchant_code);
-SELECT platform_id, COUNT(*) AS merchant_rows
-FROM bank_settlement_db.merchant WHERE platform_id IN (1001,1002,1003,1004)
-GROUP BY platform_id ORDER BY platform_id;
--- TEAM MASTER의 ACCOUNT 시트는 bank_core_db.core_account의 SIM 계좌 식별자만 제공합니다.
--- settlement_account의 은행코드·은행명·예금주·검증 상태는 제공되지 않았습니다.
--- user_account의 로그인 자격 정보 및 platform_merchant_contract의 계약 원문도 없습니다.
--- 해당 세 테이블에는 근거 없는 초기 행을 생성하지 않습니다.
-SELECT 'user_account' AS table_name, COUNT(*) AS existing_rows FROM bank_settlement_db.user_account
-UNION ALL SELECT 'settlement_account', COUNT(*) FROM bank_settlement_db.settlement_account
-UNION ALL SELECT 'platform_merchant_contract', COUNT(*) FROM bank_settlement_db.platform_merchant_contract;
-
 DROP TEMPORARY TABLE IF EXISTS bank_settlement_db.safe_law_seed_stage;
 CREATE TEMPORARY TABLE bank_settlement_db.safe_law_seed_stage (
   category VARCHAR(32) NOT NULL,

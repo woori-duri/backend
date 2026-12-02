@@ -66,30 +66,10 @@ CREATE TABLE `platform_db`.`platform_trade` (
   CHECK (status IN ('CREATED','PAID','COMPLETED','CANCELED'))
 ) ENGINE=InnoDB;
 
--- platform_outbox
-CREATE TABLE `platform_db`.`platform_outbox` (
-  `outbox_id` BIGINT NOT NULL AUTO_INCREMENT,
-  `message_id` VARCHAR(100) NOT NULL,
-  `platform_key` BIGINT NOT NULL,
-  `message_type` VARCHAR(32) NOT NULL,
-  `payload` JSON NOT NULL,
-  `payload_hash` CHAR(64) NOT NULL,
-  `status` VARCHAR(16) NOT NULL,
-  `attempt_count` INT UNSIGNED NOT NULL DEFAULT 0,
-  `last_error` VARCHAR(500) NULL,
-  `created_at` DATETIME(3) NOT NULL,
-  PRIMARY KEY (`outbox_id`),
-  UNIQUE (message_id),
-  INDEX (status,created_at),
-  CHECK (status IN ('PENDING','ACKED','RETRY','REJECTED'))
-) ENGINE=InnoDB;
-
 ALTER TABLE `platform_db`.`platform_seller` ADD CONSTRAINT `fk_platform_seller_1` FOREIGN KEY (`platform_key`) REFERENCES `platform_db`.`platform_company` (`platform_key`);
 ALTER TABLE `platform_db`.`platform_trade` ADD CONSTRAINT `fk_platform_trade_1` FOREIGN KEY (`platform_key`) REFERENCES `platform_db`.`platform_company` (`platform_key`);
 ALTER TABLE `platform_db`.`platform_trade` ADD CONSTRAINT `fk_platform_trade_2` FOREIGN KEY (`seller_id`) REFERENCES `platform_db`.`platform_seller` (`seller_id`);
 ALTER TABLE `platform_db`.`platform_trade` ADD CONSTRAINT `fk_platform_trade_3` FOREIGN KEY (`platform_key`, `seller_id`) REFERENCES `platform_db`.`platform_seller` (`platform_key`, `seller_id`);
-ALTER TABLE `platform_db`.`platform_outbox` ADD CONSTRAINT `fk_platform_outbox_1` FOREIGN KEY (`platform_key`) REFERENCES `platform_db`.`platform_company` (`platform_key`);
-
 -- 담당자: 최종관
 -- 날짜: 2026-11-30
 -- 기능: 은행 환불 회신의 수신 내역을 은행 메시지 ID별로 저장합니다.
