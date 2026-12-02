@@ -70,12 +70,14 @@ class MockPgSettlementServiceTest {
 
     @Test
     void usesFundTransactionTypesAndKeysFromDbSpec() {
-        // DB 명세서: OPENING_FUND / BANK_REMITTANCE / BANK_RETURN / CUSTOMER_REFUND
-        var allowed = Set.of("OPENING_FUND", "BANK_REMITTANCE", "BANK_RETURN", "CUSTOMER_REFUND");
-        assertTrue(allowed.contains(MockPgSettlementService.OPENING_FUND));
+        // DB 명세서: OPENING_FUND / PAYMENT_CAPTURED / BANK_REMITTANCE / BANK_RETURN / CUSTOMER_REFUND
+        var allowed = Set.of("OPENING_FUND", "PAYMENT_CAPTURED", "BANK_REMITTANCE", "BANK_RETURN", "CUSTOMER_REFUND");
+        assertTrue(allowed.contains(MockPgSettlementService.PAYMENT_CAPTURED));
         assertTrue(allowed.contains(MockPgSettlementService.BANK_REMITTANCE));
-        // 계좌·배치별 고정 키라 재실행해도 같은 키가 나와 UNIQUE(event_key)로 한 번만 반영된다.
-        assertEquals("OPENING_FUND:SIM-PG-FUND-001", MockPgSettlementService.openingEventKey("SIM-PG-FUND-001"));
+        // VARCHAR(24) 컬럼에 들어가야 한다.
+        assertTrue(MockPgSettlementService.PAYMENT_CAPTURED.length() <= 24);
+        // 결제·배치별 고정 키라 재실행해도 같은 키가 나와 UNIQUE(event_key)로 한 번만 반영된다.
+        assertEquals("PAYMENT_CAPTURED:PG-001:PAY-A", MockPgSettlementService.capturedEventKey("PG-001", "PAY-A"));
         assertEquals("BANK_REMITTANCE:" + ids.batchId(), MockPgSettlementService.remittanceEventKey(ids.batchId()));
         assertTrue(MockPgSettlementService.remittanceEventKey(ids.batchId()).length() <= 200);
     }
