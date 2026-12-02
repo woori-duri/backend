@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-03
- * 기능: 대사 완료 거래를 요청에 묶고 생성 시 승인 계약을 연결하거나 계약 미확인 항목을 보류합니다.
+ * 기능: 결제·완료 거래를 계약별 자격 심사 대상으로 생성하고 반려된 취소·환불은 허용합니다.
  */
 package com.woori.wooriduri.settlement.repository;
 
@@ -36,11 +36,9 @@ public class SettlementRequestRepository {
           ON refund.payment_record_id = pay.payment_record_id
         WHERE tr.trade_status = 'MATCHED'
           AND item.seller_settlement_item_id IS NULL
-          AND refund.refund_id IS NULL
-          AND o.order_status = 'COMPLETED'
-          AND o.service_completed_at IS NOT NULL
-          AND o.service_completed_at <= UTC_TIMESTAMP(3)
-          AND o.hold_status = 'CLEAR' AND o.cancel_status = 'NONE'
+          AND (refund.refund_id IS NULL OR refund.status = 'REJECTED')
+          AND o.order_status IN ('PAID','COMPLETED')
+          AND o.hold_status = 'CLEAR' AND o.cancel_status IN ('NONE','REJECTED')
           AND o.canceled_amount_krw = 0
           AND pay.payment_status = 'APPROVED' AND pay.cancel_amount_krw = 0
           AND o.pg_id = pay.pg_id AND o.pg_payment_id = pay.payment_id

@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 class SettlementRequestContractIntegrationTest {
     @Autowired @Qualifier("bankJdbcTemplate") JdbcTemplate bank;
     @Autowired SettlementRequestRepository repository;
+    @Autowired SettlementEligibilityRepository eligibility;
     private long platform;
     private long merchant;
     private long template;
@@ -172,6 +173,48 @@ class SettlementRequestContractIntegrationTest {
         contract(merchant, "APPROVED", "V2");
         assertEquals(0, repository.insertPendingItems(platform, request));
         assertEquals(first, ((Number) item().get("contract_id")).longValue());
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-03
+     * 기능: 미이용 결제를 항목으로 만들고 잠금 근거·자격 저장과 계산 완료 항목 보호를 검증합니다.
+     */
+    @Test
+    void readsAndPersistsEligibilityForPaidOrder() {
+        long linked=contract(merchant,"APPROVED","ELIGIBILITY");
+        bank.update("""
+            UPDATE bank_settlement_db.platform_merchant_contract
+            SET confirm_rule=JSON_OBJECT('trigger_source','PG','event','PAYMENT_APPROVED','days',1)
+            WHERE contract_id=?
+            """,linked);
+        bank.update("""
+            UPDATE bank_interface_db.interface_platform_order o
+            JOIN bank_settlement_db.trade_reconciliations tr ON tr.platform_order_id=o.order_record_id
+            SET o.order_status='PAID',o.service_completed_at=NULL WHERE tr.trade_reconciliation_id=?
+            """,trade);
+        assertEquals(1,repository.insertPendingItems(platform,request));
+        long id=((Number)item().get("seller_settlement_item_id")).longValue();
+        var facts=eligibility.findLocked(id).orElseThrow();
+        assertTrue(facts.identityValid());
+        assertTrue(facts.revisionCurrent());
+        assertTrue(facts.contractValid());
+        assertEquals("PG",facts.source());
+        assertEquals("1",facts.days());
+        assertNull(facts.completedAt());
+        var now=java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
+        eligibility.save(facts,"ELIGIBLE",null,facts.approvedAt().plusDays(1),now);
+        assertEquals("ELIGIBLE",item().get("eligibility_status"));
+        assertEquals("PENDING",item().get("calculation_status"));
+        assertEquals(linked,((Number)item().get("contract_id")).longValue());
+        assertTrue(bank.queryForObject("""
+            SELECT JSON_CONTAINS_PATH(input_snapshot,'all','$.contract_id','$.eligibility')
+            FROM bank_settlement_db.seller_settlement_items WHERE seller_settlement_item_id=?
+            """,Boolean.class,id));
+        bank.update("UPDATE bank_settlement_db.seller_settlement_items SET calculation_status='CALCULATED' WHERE seller_settlement_item_id=?",id);
+        assertTrue(eligibility.findLocked(id).isEmpty());
+        eligibility.save(facts,"HELD","TEST",null,now);
+        assertEquals("ELIGIBLE",item().get("eligibility_status"));
     }
 
     private Map<String, Object> item() {
