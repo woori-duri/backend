@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-02
- * 기능: 모의 PG가 하루치 승인 결제를 가맹점별로 묶어 PG 자금 입출금과 정산명세·송금 완료 전문을 생성합니다.
+ * 기능: 모의 PG가 시작 재원을 적재하고, 하루치 승인 결제를 가맹점별로 묶어 은행 송금 출금과 정산명세·송금 완료 전문을 생성합니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -30,6 +30,9 @@ import tools.jackson.databind.ObjectMapper;
 public class MockPgSettlementService {
     private static final Logger log = LoggerFactory.getLogger(MockPgSettlementService.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Seoul");
+    /** DB 명세서의 pg_fund_transaction.transaction_type 값. */
+    static final String OPENING_FUND = "OPENING_FUND";
+    static final String BANK_REMITTANCE = "BANK_REMITTANCE";
 
     private final JdbcTemplate pg;
     private final ObjectMapper json;
@@ -45,7 +48,40 @@ public class MockPgSettlementService {
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-02
-     * 기능: 한국 시간 기준 정산일에 승인된 미정산 결제를 가맹점별 배치로 정산합니다.
+     * 기능: 시작 재원이 없는 PG 재원 계좌마다 지정 금액의 시작 재원을 한 번만 적재합니다.
+     */
+    public int loadOpeningFund(BigDecimal amount) {
+        if (amount.signum() <= 0) {
+            throw new IllegalArgumentException("시작 재원은 0원보다 커야 합니다.");
+        }
+        return transaction.execute(status -> {
+            var accounts = pg.queryForList("""
+                SELECT account_id, account_number, balance FROM pg_db.pg_funding_account
+                WHERE currency = 'KRW' ORDER BY account_id FOR UPDATE
+                """);
+            int loaded = 0;
+            for (var account : accounts) {
+                String eventKey = openingEventKey((String) account.get("account_number"));
+                // 계좌별 고정 키로 이미 적재한 계좌는 건너뛴다. 명세상 공용 시작 재원은 pg_id가 NULL이다.
+                Integer existing = pg.queryForObject(
+                    "SELECT COUNT(*) FROM pg_db.pg_fund_transaction WHERE event_key = ?", Integer.class, eventKey);
+                if (existing != null && existing > 0) {
+                    continue;
+                }
+                long accountId = ((Number) account.get("account_id")).longValue();
+                BigDecimal balance = ((BigDecimal) account.get("balance")).add(amount);
+                insertFund(accountId, null, OPENING_FUND, amount, balance, null, null, null, eventKey);
+                updateBalance(accountId, balance);
+                loaded++;
+            }
+            return loaded;
+        });
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-02
+     * 기능: 한국 시간 기준 정산일에 승인된 미정산 결제를 가맹점별 배치로 정산하고 잔액 부족 배치는 미정산으로 남깁니다.
      */
     public SettlementResult settle(LocalDate day) {
         // 원천 승인 시각은 UTC로 저장되어 있으므로 한국 영업일 범위를 UTC로 바꿔 조회한다.
@@ -59,23 +95,32 @@ public class MockPgSettlementService {
             """, Long.class, from, to);
         int batches = 0;
         int payments = 0;
+        int insufficient = 0;
         BigDecimal amount = BigDecimal.ZERO;
         // 가맹점 배치마다 PG 트랜잭션을 나눠 한 배치의 실패가 다른 배치에 영향을 주지 않게 한다.
         for (long merchant : merchants) {
-            Batch batch = transaction.execute(status -> settleMerchant(merchant, day, from, to));
+            Batch batch;
+            try {
+                batch = transaction.execute(status -> settleMerchant(merchant, day, from, to));
+            } catch (InsufficientFund exception) {
+                // 배치번호·자금 이력·전문이 함께 롤백되어 시작 재원 적재 후 같은 정산일로 다시 실행할 수 있다.
+                insufficient++;
+                log.warn("PG 재원 잔액 부족으로 배치를 만들지 않았습니다. {}", exception.getMessage());
+                continue;
+            }
             if (batch != null) {
                 batches++;
                 payments += batch.count();
                 amount = amount.add(batch.amount());
             }
         }
-        return new SettlementResult(batches, payments, amount);
+        return new SettlementResult(batches, payments, amount, insufficient);
     }
 
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-02
-     * 기능: 한 가맹점의 결제에 배치번호를 붙이고 PG 자금 입금·송금 출금과 두 전문을 한 트랜잭션에 기록합니다.
+     * 기능: 한 가맹점의 결제에 배치번호를 붙이고 PG 재원 송금 출금과 두 전문을 한 트랜잭션에 기록합니다.
      */
     private Batch settleMerchant(long merchantKey, LocalDate day, LocalDateTime from, LocalDateTime to) {
         // 가맹점 행을 잠가 같은 정산일의 동시 실행이 같은 배치를 두 번 만들지 않게 한다.
@@ -107,7 +152,7 @@ public class MockPgSettlementService {
             pg.update("UPDATE pg_db.pg_transaction SET batch_id = ? WHERE transaction_id = ?",
                 ids.batchId(), payment.id());
         }
-        moveFunds(merchant, ids, payments, total);
+        remit(merchant, ids, total);
         insertOutbox(ids.depositMessageId(), merchant.key(), "PG_DEPOSIT", depositPayload(merchant, ids, payments, total));
         insertOutbox(ids.remittanceMessageId(), merchant.key(), "PG_REMITTANCE_COMPLETED",
             remittancePayload(merchant, ids, total));
@@ -118,25 +163,28 @@ public class MockPgSettlementService {
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-02
-     * 기능: 결제별 카드 정산 입금으로 PG 재원 잔액을 늘린 뒤 배치 송금액만큼 출금합니다.
+     * 기능: 배치 송금액을 PG 재원 계좌에서 은행 송금으로 출금하고 잔액이 부족하면 배치 전체를 취소합니다.
      */
-    private void moveFunds(Merchant merchant, Ids ids, List<Payment> payments, BigDecimal total) {
+    private void remit(Merchant merchant, Ids ids, BigDecimal total) {
         // 개발용 대응 규칙: PG-001 → SIM-PG-FUND-001, PG-002 → SIM-PG-FUND-002
+        String accountNumber = fundingAccountNumber(merchant.pgId());
         var account = pg.queryForMap("""
             SELECT account_id, balance FROM pg_db.pg_funding_account
             WHERE account_number = ? AND currency = 'KRW' FOR UPDATE
-            """, fundingAccountNumber(merchant.pgId()));
+            """, accountNumber);
         long accountId = ((Number) account.get("account_id")).longValue();
-        BigDecimal balance = (BigDecimal) account.get("balance");
-        for (Payment payment : payments) {
-            balance = balance.add(payment.amount());
-            insertFund(accountId, merchant.pgId(), "CARD_SETTLEMENT_IN", payment.amount(), balance, ids.batchId(),
-                payment.paymentId(), null, "CARD-IN:" + merchant.pgId() + ":" + payment.paymentId());
+        BigDecimal balance = ((BigDecimal) account.get("balance")).subtract(total);
+        if (balance.signum() < 0) {
+            throw new InsufficientFund(ids.batchId() + " 송금액 " + total.toPlainString() + ", 계좌 " + accountNumber
+                + " 잔액 " + balance.add(total).toPlainString());
         }
-        // 잔액이 음수가 되면 DB 제약으로 실패하고 이 배치 전체가 롤백된다.
-        balance = balance.subtract(total);
-        insertFund(accountId, merchant.pgId(), "REMITTANCE_OUT", total, balance, ids.batchId(), null,
-            ids.bankTransactionRef(), "REMIT:" + ids.batchId());
+        // 명세: 은행 송금은 잔액을 줄이고 batch_id가 필수이며, 잔액·이력·완료 전문은 같은 PG 트랜잭션에서 반영한다.
+        insertFund(accountId, merchant.pgId(), BANK_REMITTANCE, total, balance, ids.batchId(), null,
+            ids.bankTransactionRef(), remittanceEventKey(ids.batchId()));
+        updateBalance(accountId, balance);
+    }
+
+    private void updateBalance(long accountId, BigDecimal balance) {
         pg.update("UPDATE pg_db.pg_funding_account SET balance = ?, updated_at = UTC_TIMESTAMP(3) WHERE account_id = ?",
             balance, accountId);
     }
@@ -201,6 +249,14 @@ public class MockPgSettlementService {
         return "SIM-PG-FUND-" + pgId.substring(3);
     }
 
+    static String openingEventKey(String accountNumber) {
+        return "OPENING_FUND:" + accountNumber;
+    }
+
+    static String remittanceEventKey(String batchId) {
+        return "BANK_REMITTANCE:" + batchId;
+    }
+
     private static LocalDateTime toUtc(LocalDate day) {
         return day.atStartOfDay(BUSINESS_ZONE).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
     }
@@ -221,6 +277,12 @@ public class MockPgSettlementService {
 
     private record Batch(int count, BigDecimal amount) {}
 
-    /** 이번 실행에서 새로 만든 배치 수, 결제 수와 송금 총액. */
-    public record SettlementResult(int batches, int payments, BigDecimal amount) {}
+    private static final class InsufficientFund extends RuntimeException {
+        private InsufficientFund(String message) {
+            super(message);
+        }
+    }
+
+    /** 이번 실행에서 새로 만든 배치 수, 결제 수, 송금 총액과 잔액 부족으로 남긴 배치 수. */
+    public record SettlementResult(int batches, int payments, BigDecimal amount, int insufficient) {}
 }

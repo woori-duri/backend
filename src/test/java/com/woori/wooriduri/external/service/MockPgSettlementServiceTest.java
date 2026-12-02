@@ -67,4 +67,16 @@ class MockPgSettlementServiceTest {
         assertEquals("SIM-PG-FUND-002", MockPgSettlementService.fundingAccountNumber("PG-002"));
         assertThrows(IllegalStateException.class, () -> MockPgSettlementService.fundingAccountNumber("TOSS"));
     }
+
+    @Test
+    void usesFundTransactionTypesAndKeysFromDbSpec() {
+        // DB 명세서: OPENING_FUND / BANK_REMITTANCE / BANK_RETURN / CUSTOMER_REFUND
+        var allowed = Set.of("OPENING_FUND", "BANK_REMITTANCE", "BANK_RETURN", "CUSTOMER_REFUND");
+        assertTrue(allowed.contains(MockPgSettlementService.OPENING_FUND));
+        assertTrue(allowed.contains(MockPgSettlementService.BANK_REMITTANCE));
+        // 계좌·배치별 고정 키라 재실행해도 같은 키가 나와 UNIQUE(event_key)로 한 번만 반영된다.
+        assertEquals("OPENING_FUND:SIM-PG-FUND-001", MockPgSettlementService.openingEventKey("SIM-PG-FUND-001"));
+        assertEquals("BANK_REMITTANCE:" + ids.batchId(), MockPgSettlementService.remittanceEventKey(ids.batchId()));
+        assertTrue(MockPgSettlementService.remittanceEventKey(ids.batchId()).length() <= 200);
+    }
 }
