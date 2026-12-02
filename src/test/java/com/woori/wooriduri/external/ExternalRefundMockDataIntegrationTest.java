@@ -497,9 +497,9 @@ class ExternalRefundMockDataIntegrationTest {
             """, Long.class, c.platform());
         bank.update("""
             INSERT INTO bank_settlement_db.settlement_request
-                (message_id, platform_id, external_request_id, received_at, status)
-            VALUES (?, ?, ?, UTC_TIMESTAMP(3), 'COMPLETED')
-            """, c.messageId(), platformId, "MOCK-PAID-" + c.payment());
+                (platform_id, external_request_id, received_at, status)
+            VALUES (?, ?, UTC_TIMESTAMP(3), 'COMPLETED')
+            """, platformId, "MOCK-PAID-" + c.payment());
         bank.update("""
             INSERT INTO bank_settlement_db.trade_reconciliations
                 (platform_order_id, pg_payment_id, trade_status, platform_pg_expected_amount, pg_approved_amount,
@@ -552,13 +552,13 @@ class ExternalRefundMockDataIntegrationTest {
                    UTC_TIMESTAMP() - INTERVAL 2 HOUR, UTC_TIMESTAMP() - INTERVAL 1 HOUR,
                    UTC_DATE(), ?, 1000, 0, 0, ? - 1000, 1000
             FROM bank_settlement_db.trade_reconciliations tr
-            JOIN bank_settlement_db.settlement_request r ON r.message_id = ?
+            JOIN bank_settlement_db.settlement_request r ON r.platform_id = ? AND r.external_request_id = ?
             JOIN bank_settlement_db.platform_merchant_contract c ON c.platform_id = r.platform_id
                  AND c.contract_version = 'REFUND-TEST'
             JOIN bank_interface_db.interface_platform_order o ON o.order_record_id = tr.platform_order_id
             JOIN bank_settlement_db.merchant m ON m.platform_id = r.platform_id AND m.merchant_code = o.merchant_id
             WHERE tr.platform_order_id = ?
-            """, c.amount(), c.amount(), c.messageId(), c.orderId()));
+            """, c.amount(), c.amount(), platformId, "MOCK-PAID-" + c.payment(), c.orderId()));
         // 평문 구버전 환불 테스트에 쓰던 지급 계좌 준비 방식은 유지한다.
         if (!useSeededAccount) {
             bank.update("""
