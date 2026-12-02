@@ -6,7 +6,6 @@
 package com.woori.wooriduri.settlement.repository;
 
 import java.time.LocalDateTime;
-import java.sql.Timestamp;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -100,8 +99,8 @@ public class SettlementEligibilityRepository {
                   'status',?,'reason',?,'trigger_source',?,'event',?,'days',?,
                   'qualified_at',?,'checked_at',?))
             WHERE seller_settlement_item_id=? AND approval_status='PENDING' AND calculation_status<>'CALCULATED'
-            """, status, reason, qualifiedAt == null ? null : Timestamp.valueOf(qualifiedAt),
-            "ELIGIBLE".equals(status) ? "PENDING" : "BLOCKED", reason, Timestamp.valueOf(checkedAt),
+            """, status, reason, qualifiedAt,
+            "ELIGIBLE".equals(status) ? "PENDING" : "BLOCKED", reason, checkedAt,
             status, reason, facts.source(), facts.event(), facts.days(),
             qualifiedAt == null ? null : qualifiedAt.toString(), checkedAt.toString(), facts.id());
     }

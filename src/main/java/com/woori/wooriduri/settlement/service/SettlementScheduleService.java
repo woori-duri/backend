@@ -1,0 +1,122 @@
+/**
+ * 담당자: 김다윤
+ * 날짜: 2026-12-03
+ * 기능: 자격 확정일과 계약의 달력일·영업일 및 휴일 설정으로 지급 일정을 산정합니다.
+ */
+package com.woori.wooriduri.settlement.service;
+
+import com.woori.wooriduri.settlement.repository.SettlementScheduleRepository;
+import java.time.*;
+import java.time.temporal.ChronoUnit;
+import java.util.HashSet;
+import javax.sql.DataSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
+
+@Service
+public class SettlementScheduleService {
+    private static final ZoneId KOREA = ZoneId.of("Asia/Seoul");
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final SettlementScheduleRepository repository;
+    private final TransactionTemplate transaction;
+    private final Clock clock;
+
+    @Autowired
+    public SettlementScheduleService(SettlementScheduleRepository repository,
+            @Qualifier("bankDataSource") DataSource dataSource) {
+        this(repository,new TransactionTemplate(new JdbcTransactionManager(dataSource)),Clock.systemUTC());
+    }
+
+    SettlementScheduleService(SettlementScheduleRepository repository, TransactionTemplate transaction, Clock clock) {
+        this.repository = repository;
+        this.transaction = transaction;
+        this.clock = clock;
+    }
+
+    record Schedule(LocalDate date, LocalDateTime utcTime) {}
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-03
+     * 기능: 한국 자격 날짜 다음 날부터 N일을 세고 영업일은 주말·계약 휴일을 제외합니다.
+     */
+    static Schedule calculate(LocalDateTime qualifiedAt, String cycle) {
+        if (qualifiedAt == null) throw new IllegalArgumentException("QUALIFIED_AT_MISSING");
+        try {
+            var rule = JSON.readTree(cycle);
+            if (rule == null || !rule.isObject()) throw new IllegalArgumentException();
+            var daysNode = rule.path("payout_days");
+            if (!daysNode.isIntegralNumber() || !daysNode.canConvertToInt() || daysNode.intValue()<0)
+                throw new IllegalArgumentException();
+            int days = daysNode.intValue();
+            String basis = rule.path("day_basis").asText();
+            if (!"CALENDAR_DAY".equals(basis) && !"BUSINESS_DAY".equals(basis))
+                throw new IllegalArgumentException();
+            if (!"Asia/Seoul".equals(rule.path("timezone").asText())) throw new IllegalArgumentException();
+            LocalTime time = LocalTime.parse(rule.path("payout_time").asText());
+            if (time.getNano()%1_000_000 != 0) throw new IllegalArgumentException();
+            var holidayNode = rule.path("holiday_dates");
+            if (!holidayNode.isArray()) throw new IllegalArgumentException();
+            var holidays = new HashSet<LocalDate>();
+            for (var holiday : holidayNode) {
+                if (!holiday.isTextual()) throw new IllegalArgumentException();
+                holidays.add(LocalDate.parse(holiday.asText()));
+            }
+            LocalDate date = qualifiedAt.atZone(ZoneOffset.UTC).withZoneSameInstant(KOREA).toLocalDate();
+            LocalDate maximum = LocalDate.of(9999,12,31);
+            if (date.getYear()<1000 || days>ChronoUnit.DAYS.between(date,maximum)) throw new IllegalArgumentException();
+            if ("CALENDAR_DAY".equals(basis)) {
+                date = date.plusDays(days);
+            } else {
+                int remaining = days;
+                while (remaining>0) {
+                    date = date.plusDays(1);
+                    if (date.isAfter(maximum)) throw new IllegalArgumentException();
+                    if (date.getDayOfWeek()!=DayOfWeek.SATURDAY && date.getDayOfWeek()!=DayOfWeek.SUNDAY
+                            && !holidays.contains(date)) remaining--;
+                }
+            }
+            LocalDateTime utcTime = date.atTime(time).atZone(KOREA).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
+            if (utcTime.getYear()<1000 || utcTime.getYear()>9999) throw new IllegalArgumentException();
+            return new Schedule(date,utcTime);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("SETTLEMENT_CYCLE_INVALID",e);
+        }
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-03
+     * 기능: 미승인 계산 완료 항목을 순차 잠금하여 지급 일정 또는 조건 오류를 저장합니다.
+     */
+    public int schedulePending() {
+        long after = 0;
+        int scheduled = 0;
+        while (true) {
+            var ids = repository.findAfter(after);
+            if (ids.isEmpty()) return scheduled;
+            for (long id : ids) {
+                Boolean saved = transaction.execute(tx -> {
+                    var input = repository.findLocked(id);
+                    if (input.isEmpty()) return false;
+                    var now = LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
+                    Schedule schedule;
+                    try {
+                        schedule = calculate(input.get().qualifiedAt(),input.get().cycle());
+                    } catch (IllegalArgumentException e) {
+                        repository.fail(id,e.getMessage(),now);
+                        return false;
+                    }
+                    repository.save(input.get(),schedule.date(),schedule.utcTime(),now);
+                    return true;
+                });
+                if (Boolean.TRUE.equals(saved)) scheduled++;
+            }
+            after = ids.getLast();
+        }
+    }
+}
