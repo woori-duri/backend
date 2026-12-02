@@ -1953,9 +1953,9 @@ class CorePayoutValidationTest {
             """, platform, recipient);
         jdbc.update("UPDATE bank_settlement_db.platform SET settlement_account_id = ? WHERE platform_id = ?", settlementAccount, platform);
         long request = insert("""
-            INSERT INTO bank_settlement_db.settlement_request (message_id, platform_id, external_request_id, received_at, status)
-            VALUES (?, ?, ?, UTC_TIMESTAMP(3), 'PROCESSING')
-            """, message, platform, code);
+            INSERT INTO bank_settlement_db.settlement_request (platform_id, external_request_id, received_at, status)
+            VALUES (?, ?, UTC_TIMESTAMP(3), 'PROCESSING')
+            """, platform, code);
         // 최종 계약은 템플릿 참조 없이 지급 검증에 연결할 수 있다.
         long contract = insert("""
             INSERT INTO bank_settlement_db.platform_merchant_contract
