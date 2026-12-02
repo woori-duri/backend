@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-02
- * 기능: 자동 수집 스케줄러가 수집 위치를 성공 시에만 옮기고 단계별 실패를 격리하며 환불 단계를 순서대로 실행하는지 검증합니다.
+ * 기능: 마감 수집이 수집 위치를 성공 시에만 옮기고, 미완료 재확인·명세·송금·환불 단계를 순서대로 실행하며 단계별 실패를 격리하는지 검증합니다.
  */
 package com.woori.wooriduri.external;
 
@@ -109,7 +109,13 @@ class ExternalImportSchedulerTest {
 
         scheduler.collect();
 
-        var order = org.mockito.Mockito.inOrder(remittances, refunds, replies, delivery);
+        var order = org.mockito.Mockito.inOrder(trades, batches, remittances, refunds, replies, delivery);
+        order.verify(trades).collectNewOrders(eq(100L), any());
+        order.verify(trades).collectNewPayments(eq(200L), any());
+        // 기존 행 변경(체크아웃 완료·결제 취소)은 신규 수집 뒤, 명세·송금보다 먼저 반영한다.
+        order.verify(trades).recheckOpenOrders();
+        order.verify(trades).recheckOpenPayments();
+        order.verify(batches).collect();
         order.verify(remittances).collect();
         order.verify(refunds).collectRequests();
         order.verify(refunds).collectResults();
@@ -117,6 +123,20 @@ class ExternalImportSchedulerTest {
         order.verify(delivery).deliver();
         // 시연 옵션이 꺼져 있으면 모의 PG 고객 환불 결과를 만들지 않는다.
         verify(mockPgRefund, never()).generateResults();
+    }
+
+    @Test
+    void recheckFailureDoesNotStopStatementRemittanceOrRefund() {
+        when(trades.collectNewOrders(eq(100L), any())).thenReturn(100L);
+        when(trades.collectNewPayments(eq(200L), any())).thenReturn(200L);
+        when(trades.recheckOpenOrders()).thenThrow(new IllegalStateException("원천 조회 실패"));
+
+        scheduler.collect();
+
+        verify(trades).recheckOpenPayments();
+        verify(batches).collect();
+        verify(remittances).collect();
+        verify(refunds).collectRequests();
     }
 
     @Test

@@ -60,7 +60,9 @@ public class MockPgSettlementScheduler {
         settleClosedDays();
     }
 
+    /** 같은 기동에서 대외계 마감 수집(@Order 2)이 이번 송금 전문을 읽을 수 있게 먼저 실행한다. */
     @EventListener(ApplicationReadyEvent.class)
+    @org.springframework.core.annotation.Order(1)
     public void onStartup() {
         settleClosedDays();
     }

@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-02
- * 기능: 플랫폼 주문과 PG 결제를 전체 또는 신규 범위로 읽어 은행 대외계에 저장하고 이미 수집한 원천 위치를 알려 줍니다.
+ * 기능: 플랫폼 주문과 PG 결제를 전체·신규 범위로 읽거나 미완료 주문을 다시 확인해 은행 대외계에 저장하고 이미 수집한 원천 위치를 알려 줍니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -9,8 +9,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -49,6 +55,7 @@ public class ExternalTradeImportService {
         ORDER BY t.transaction_id LIMIT ?
         """;
     private static final int PAGE_SIZE = 250;
+    private static final int RECHECK_CHUNK = 500;
 
     private final JdbcTemplate platform;
     private final JdbcTemplate pg;
@@ -101,6 +108,72 @@ public class ExternalTradeImportService {
 
     public long collectedPaymentId() {
         return collectedSourceId("PG", "PG_PAYMENT");
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-02
+     * 기능: 서비스 미완료이거나 보류 중인 수집 주문의 원천을 다시 읽어 수정 차수가 올라간 주문만 갱신합니다.
+     */
+    public int recheckOpenOrders() {
+        // 신규 수집은 원천 번호 이후만 읽으므로 체크아웃 완료·보류 변경 같은 기존 주문 수정은 여기서 반영한다.
+        Map<Long, Long> known = knownRevisions("""
+            SELECT CAST(SUBSTRING_INDEX(m.external_id, ':', 1) AS UNSIGNED), o.source_revision
+            FROM bank_interface_db.interface_platform_order o
+            JOIN bank_interface_db.interface_message m ON m.message_id = o.source_message_id
+            WHERE o.order_status = 'PAID' OR o.hold_status <> 'CLEAR'
+            """);
+        return recheck(platform, ORDERS, "t.trade_id", true, known);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-02
+     * 기능: 미완료 주문에 연결된 승인 결제의 원천을 다시 읽어 취소 등으로 수정 차수가 올라간 결제만 갱신합니다.
+     */
+    public int recheckOpenPayments() {
+        Map<Long, Long> known = knownRevisions("""
+            SELECT CAST(SUBSTRING_INDEX(m.external_id, ':', 1) AS UNSIGNED), p.source_revision
+            FROM bank_interface_db.interface_pg_payment p
+            JOIN bank_interface_db.interface_message m ON m.message_id = p.source_message_id
+            WHERE p.payment_status = 'APPROVED' AND EXISTS (
+                SELECT 1 FROM bank_interface_db.interface_platform_order o
+                WHERE o.platform_id = p.platform_id AND o.order_id = p.order_id
+                  AND (o.order_status = 'PAID' OR o.hold_status <> 'CLEAR'))
+            """);
+        return recheck(pg, PAYMENTS, "t.transaction_id", false, known);
+    }
+
+    private Map<Long, Long> knownRevisions(String sql) {
+        Map<Long, Long> known = new HashMap<>();
+        bank.query(sql, (rs, index) -> known.put(rs.getLong(1), rs.getLong(2)));
+        return known;
+    }
+
+    private int recheck(JdbcTemplate source, String sql, String sourceId, boolean order, Map<Long, Long> known) {
+        if (known.isEmpty()) {
+            return 0;
+        }
+        int applied = 0;
+        List<Long> ids = new ArrayList<>(known.keySet());
+        Collections.sort(ids);
+        for (int from = 0; from < ids.size(); from += RECHECK_CHUNK) {
+            List<Long> chunk = ids.subList(from, Math.min(from + RECHECK_CHUNK, ids.size()));
+            // 범위 조건을 번호 목록 조건으로 바꾼다. 원천 값과 번호는 모두 바인딩한다.
+            String select = sql.replace("SELECT ", "SELECT " + sourceId + " AS source_id, ")
+                .replaceFirst(Pattern.quote(sourceId + " > ?"), Matcher.quoteReplacement(sourceId + " IN ("
+                    + String.join(", ", Collections.nCopies(chunk.size(), "?")) + ")"))
+                .replace("LIMIT ?", "");
+            for (var row : source.queryForList(select, chunk.toArray())) {
+                long id = ((Number) row.get("source_id")).longValue();
+                long revision = ((Number) row.get("source_revision")).longValue();
+                // 은행이 가진 차수보다 높은 원천만 저장한다. 바뀌지 않은 주문은 쓰기 없이 건너뛴다.
+                if (revision > known.get(id) && Boolean.TRUE.equals(transaction.execute(status -> save(row, order)))) {
+                    applied++;
+                }
+            }
+        }
+        return applied;
     }
 
     private long collectedSourceId(String peerType, String messageType) {
