@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-02
- * 기능: 모의 PG 일일 마감이 마감 시각 기준으로 놓친 날짜를 제한된 기간 안에서 따라잡는지 검증합니다.
+ * 기능: 모의 PG 일일 마감이 마감 시각 기준으로 지난 미정산 날짜를 기본은 전부, 제한을 주면 그 기간만 따라잡는지 검증합니다.
  */
 package com.woori.wooriduri.external;
 
@@ -53,6 +53,21 @@ class MockPgSettlementSchedulerTest {
 
         verify(service).unsettledDays(LocalDate.of(2026, 5, 27), LocalDate.of(2026, 6, 3));
         verify(service, never()).settle(any());
+    }
+
+    @Test
+    void defaultCatchesUpAllPastUnsettledDays() {
+        // 기본값 0은 제한 없음. KST 2026-12-02 12:00 → 12/1까지 모든 지난 미정산 날짜가 대상
+        when(service.settle(any())).thenReturn(new MockPgSettlementService.SettlementResult(0, 0, BigDecimal.ZERO, 0));
+        var scheduler = new MockPgSettlementScheduler(service, CRON, 0,
+            Clock.fixed(Instant.parse("2026-12-02T03:00:00Z"), ZoneOffset.UTC));
+        when(service.unsettledDays(LocalDate.of(2000, 1, 1), LocalDate.of(2026, 12, 2)))
+            .thenReturn(List.of(LocalDate.of(2026, 6, 1), LocalDate.of(2026, 11, 27)));
+
+        scheduler.settleClosedDays();
+
+        verify(service).settle(LocalDate.of(2026, 6, 1));
+        verify(service).settle(LocalDate.of(2026, 11, 27));
     }
 
     @Test
