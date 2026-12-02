@@ -1,7 +1,7 @@
 /**
  * 담당자: 김수아
  * 날짜: 2026-12-02
- * 기능: 플랫폼 등록·조회와 승인된 플랫폼 템플릿의 수정·삭제 요청을 처리합니다.
+ * 기능: 플랫폼 등록·조회와 계약서 대조·수정 및 템플릿 심사를 처리합니다.
  */
 package com.woori.wooriduri.regist.controller;
 
@@ -15,6 +15,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.RequestBody;
 
 import com.woori.wooriduri.regist.service.PlatformRegistrationLookupService;
+import com.woori.wooriduri.regist.service.ContractReviewService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -25,9 +26,21 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/platform-registration")
 public class PlatformRegistrationController {
     private final PlatformRegistrationLookupService lookup;
+    private final ContractReviewService contractReview;
 
-    public PlatformRegistrationController(PlatformRegistrationLookupService lookup) {
+    public PlatformRegistrationController(PlatformRegistrationLookupService lookup, ContractReviewService contractReview) {
         this.lookup = lookup;
+        this.contractReview = contractReview;
+    }
+
+    @PostMapping("/contracts/{contractId}/review")
+    public Map<String, Object> reviewContract(@PathVariable long contractId, @RequestBody Map<String, Object> policy) {
+        return contractReview.review(contractId, policy);
+    }
+
+    @PutMapping("/contracts/{contractId}")
+    public Map<String, Object> updateContract(@PathVariable long contractId, @RequestBody Map<String, Object> draft) {
+        return contractReview.update(contractId, draft);
     }
 
     @GetMapping("/templates")

@@ -1,7 +1,7 @@
 /**
  * 담당자: 김수아
  * 날짜: 2026-12-01
- * 기능: Claude API에 간결한 여섯 항목 초안 요청을 보내고 응답 오류를 처리합니다.
+ * 기능: Claude API에 업종 초안과 계약서 대조 요청을 보내고 응답 오류를 처리합니다.
  */
 package com.woori.wooriduri.regist.client;
 
@@ -82,6 +82,49 @@ public class ClaudeClient {
         } catch (RuntimeException e) {
             throw new GenerationException("CLAUDE_RESPONSE_PARSE_ERROR", HttpStatus.BAD_GATEWAY,
                     "Claude 응답을 처리할 수 없습니다.");
+        }
+    }
+    /**
+     * 담당자: 김수아
+     * 날짜: 2026-12-03
+     * 기능: 계약서 원문과 확정 정책을 여섯 항목별로 대조한 JSON을 요청합니다.
+     */
+    public String reviewContract(String sourceText, String policyJson) {
+        if (properties.getApiKey() == null || properties.getApiKey().isBlank())
+            throw new GenerationException("CLAUDE_NOT_CONFIGURED", HttpStatus.SERVICE_UNAVAILABLE,
+                    "ANTHROPIC_API_KEY 설정이 필요합니다.");
+        if (sourceText.length() + policyJson.length() > properties.getMaxPromptChars())
+            throw new GenerationException("CONTRACT_TOO_LONG", HttpStatus.BAD_REQUEST, "계약서 또는 정책 내용이 너무 깁니다.");
+        String instructions = "계약서 원문과 정책을 비교한다. 반드시 JSON 객체만 반환한다. " +
+                "items 배열은 recipients_text, fee_policy_text, confirm_rule_text, settlement_cycle_text, " +
+                "refund_policy_text, hold_policy_text 순서로 정확히 6개다. 각 객체의 키는 field, status, " +
+                "reason, suggestion, contract_value, policy_value, evidence다. " +
+                "status는 MATCH, MISMATCH, REVIEW 중 하나다. 원문에 없는 값은 추측하지 말고 REVIEW로 둔다. " +
+                "수수료율, 지급일수, 영업일 여부, 기산점, 보류율과 조건을 함께 비교한다. " +
+                "evidence는 계약서 원문에서 그대로 인용한 짧은 부분이며 없으면 빈 문자열이다. " +
+                "reason과 suggestion은 짧은 한국어로 쓴다. 계약서 변경이나 법적 효력은 단정하지 않는다.";
+        try {
+            var body = Map.of("model", properties.getModel(), "max_tokens", properties.getMaxOutputTokens(),
+                    "system", instructions,
+                    "messages", List.of(Map.of("role", "user", "content", mapper.writeValueAsString(Map.of(
+                            "contract_source", sourceText, "policy", mapper.readTree(policyJson))))));
+            return client.post().uri("/v1/messages")
+                    .header("x-api-key", properties.getApiKey())
+                    .header("anthropic-version", "2026-10-21")
+                    .contentType(MediaType.APPLICATION_JSON).body(body)
+                    .exchange((request, response) -> {
+                        int status = response.getStatusCode().value();
+                        if (status != 200) throw upstream(status, safeErrorDetail(response.getBody().readNBytes(8192)));
+                        byte[] bytes = response.getBody().readNBytes(properties.getMaxResponseBytes() + 1);
+                        if (bytes.length == 0 || bytes.length > properties.getMaxResponseBytes()) throw GenerationException.invalid();
+                        return extract(mapper.readTree(bytes));
+                    });
+        } catch (GenerationException e) { throw e;
+        } catch (ResourceAccessException e) {
+            log.warn("Claude contract review transport failure: {}", e.getMostSpecificCause().getClass().getSimpleName());
+            throw new GenerationException("CLAUDE_UNAVAILABLE", HttpStatus.GATEWAY_TIMEOUT, "Claude 연결 또는 응답 시간이 초과되었습니다.");
+        } catch (RuntimeException e) {
+            throw new GenerationException("CLAUDE_RESPONSE_PARSE_ERROR", HttpStatus.BAD_GATEWAY, "Claude 계약 대조 응답을 처리할 수 없습니다.");
         }
     }
     /**
