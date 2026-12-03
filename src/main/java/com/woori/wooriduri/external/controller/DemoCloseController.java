@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-03
- * 기능: 시연 화면의 단계별 버튼이 PG 마감과 대외계 수집을 날짜 순서대로 즉시 실행하고 시작 상태 저장과 초기화를 요청하도록 받습니다.
+ * 기능: 시연 화면의 단계별 버튼이 PG 마감과 대외계 수집을 날짜 순서대로 즉시 실행하도록 받고 진행 상태를 돌려줍니다.
  */
 package com.woori.wooriduri.external.controller;
 
@@ -58,17 +58,12 @@ public class DemoCloseController {
         return flow.progress();
     }
 
-    @PostMapping("/start-point")
-    public DemoProgressResponse saveStart(@RequestBody DemoStartRequest request) {
+    @PostMapping("/start")
+    public DemoProgressResponse start(@RequestBody DemoStartRequest request) {
         if (request == null || request.date() == null) {
             throw new InvalidDemoRequest("시연을 시작할 날짜(date)를 입력해 주세요.");
         }
-        return flow.saveStart(request.date());
-    }
-
-    @PostMapping("/reset")
-    public DemoProgressResponse reset() {
-        return flow.reset();
+        return flow.start(request.date());
     }
 
     /**

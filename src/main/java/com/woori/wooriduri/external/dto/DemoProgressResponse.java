@@ -8,7 +8,7 @@ package com.woori.wooriduri.external.dto;
 import java.time.LocalDate;
 import java.util.List;
 
-/** 시작 상태를 저장하기 전에는 startDate, nextDate, nextStep이 null이다. */
+/** 시연 시작일을 정하기 전에는 startDate, nextDate, nextStep이 null이다. */
 public record DemoProgressResponse(boolean enabled, LocalDate startDate, LocalDate nextDate, String nextStep,
                                    List<Completed> completed) {
     public record Completed(LocalDate date, String step) {}

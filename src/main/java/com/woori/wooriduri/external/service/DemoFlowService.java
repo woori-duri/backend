@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-03
- * 기능: 시연 버튼을 날짜와 단계 순서대로만 실행하게 하고 진행 상태, 시작 상태 저장과 초기화를 관리합니다.
+ * 기능: 시연 버튼을 날짜와 단계 순서대로만 실행하게 하고 시작일과 진행 상태를 관리합니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -23,7 +23,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
- * app.demo.enabled=true인 서버에서만 순서를 검사하고 초기화를 허용한다. 꺼져 있으면 버튼 API는 기존처럼 동작한다.
+ * app.demo.enabled=true인 서버에서만 순서를 검사한다. 꺼져 있으면 버튼 API는 기존처럼 동작한다.
  * 진행 기록은 팀 스키마가 아닌 은행 DB의 wooriduri_demo 스키마에 둔다.
  */
 @Service
@@ -45,13 +45,12 @@ public class DemoFlowService {
     private final JdbcTemplate bank;
     private final JdbcTemplate pg;
     private final ExternalDailyImportService daily;
-    private final DemoSnapshotService snapshots;
 
     public DemoFlowService(@Value("${app.demo.enabled:false}") boolean enabled,
             @Value("${app.external.auto-import.enabled:false}") boolean autoImport,
             @Value("${app.external.mock-pg-settlement.scheduled:false}") boolean autoClose,
             @Qualifier("bankJdbcTemplate") JdbcTemplate bank, @Qualifier("pgJdbcTemplate") JdbcTemplate pg,
-            ExternalDailyImportService daily, DemoSnapshotService snapshots) {
+            ExternalDailyImportService daily) {
         if (enabled && (autoImport || autoClose)) {
             // 자동 실행이 켜져 있으면 서버 기동 때 지난 날짜가 한꺼번에 처리되어 날짜별 시연을 할 수 없다.
             throw new IllegalStateException("시연 모드에서는 자동 수집과 모의 PG 자동 마감 옵션을 꺼야 합니다.");
@@ -60,7 +59,6 @@ public class DemoFlowService {
         this.bank = bank;
         this.pg = pg;
         this.daily = daily;
-        this.snapshots = snapshots;
     }
 
     /**
@@ -75,7 +73,7 @@ public class DemoFlowService {
         return locked(() -> {
             DemoProgressResponse now = progress();
             if (now.startDate() == null) {
-                throw new DemoRuleException("START_POINT_REQUIRED", "시연 시작 상태를 먼저 저장해 주세요.");
+                throw new DemoRuleException("START_REQUIRED", "시연 시작일을 먼저 정해 주세요.");
             }
             if (now.completed().contains(new Completed(date, step.name()))) {
                 throw new DemoRuleException("ALREADY_DONE", "이미 완료한 단계입니다.");
@@ -125,42 +123,24 @@ public class DemoFlowService {
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-03
-     * 기능: 시작일 이전 거래를 미리 수집한 뒤 전체 데이터를 초기화 기준으로 저장합니다.
+     * 기능: 시작일 이전 거래를 미리 수집한 뒤 시연 시작일을 저장합니다.
      */
-    public DemoProgressResponse saveStart(LocalDate date) {
-        requireEnabled();
+    public DemoProgressResponse start(LocalDate date) {
+        if (!enabled) {
+            throw new DemoRuleException("DEMO_DISABLED", "시연 모드가 꺼져 있습니다.");
+        }
         return locked(() -> {
             if (!progress().completed().isEmpty()) {
-                throw new DemoRuleException("RESET_REQUIRED", "진행 중인 시연이 있습니다. 먼저 초기화해 주세요.");
+                throw new DemoRuleException("ALREADY_STARTED", "이미 진행 중인 시연이 있습니다.");
             }
             if (alreadyProcessed(date)) {
-                throw new DemoRuleException("ALREADY_PROCESSED", "시작일 이후의 마감 또는 수집 데이터가 이미 있어 시작 상태로 저장할 수 없습니다.");
+                throw new DemoRuleException("ALREADY_PROCESSED", "시작일 이후의 마감 또는 수집 데이터가 이미 있습니다.");
             }
-            // 저장 도중 실패한 복사본으로 초기화하지 않도록 기록을 먼저 지우고 마지막에 남긴다.
-            bank.update("DELETE FROM wooriduri_demo.start_point");
             var collected = daily.collect(date.atStartOfDay());
             if (collected.steps().stream().anyMatch(step -> !"OK".equals(step.status()))) {
                 throw new DemoRuleException("PREPARE_FAILED", "시작일 이전 데이터를 모두 수집하지 못했습니다. 다시 시도해 주세요.");
             }
-            snapshots.save();
-            bank.update("INSERT INTO wooriduri_demo.start_point (id, start_date, saved_at) VALUES (1, ?, UTC_TIMESTAMP(3))", date);
-            return progress();
-        });
-    }
-
-    /**
-     * 담당자: 최종관
-     * 날짜: 2026-12-03
-     * 기능: 저장한 시작 상태로 모든 데이터를 되돌리고 진행 기록을 비웁니다.
-     */
-    public DemoProgressResponse reset() {
-        requireEnabled();
-        return locked(() -> {
-            if (progress().startDate() == null) {
-                throw new DemoRuleException("START_POINT_REQUIRED", "저장된 시연 시작 상태가 없습니다.");
-            }
-            snapshots.restore();
-            bank.update("DELETE FROM wooriduri_demo.progress");
+            bank.update("REPLACE INTO wooriduri_demo.start_point (id, start_date, saved_at) VALUES (1, ?, UTC_TIMESTAMP(3))", date);
             return progress();
         });
     }
@@ -176,12 +156,6 @@ public class DemoFlowService {
                 SELECT EXISTS (SELECT 1 FROM pg_db.pg_outbox
                     WHERE message_id LIKE 'LAB-DAILY-REMIT-%' AND SUBSTRING(message_id, 17, 8) >= ?)
                 """, Boolean.class, date.format(DateTimeFormatter.BASIC_ISO_DATE)));
-    }
-
-    private void requireEnabled() {
-        if (!enabled) {
-            throw new DemoRuleException("DEMO_DISABLED", "시연 모드가 꺼져 있습니다.");
-        }
     }
 
     private void createTables() {

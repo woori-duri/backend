@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-03
- * 기능: 격리된 7-2 목데이터로 시연 버튼의 날짜 순서 검사와 초기화 뒤 데이터가 시작 상태와 같은지 검증합니다.
+ * 기능: 격리된 7-2 목데이터로 시연 버튼이 날짜 순서대로만 실행되고 거절된 요청은 데이터를 바꾸지 않는지 검증합니다.
  */
 package com.woori.wooriduri.external;
 
@@ -23,8 +23,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(properties = "app.demo.enabled=true")
 @EnabledIfEnvironmentVariable(named = "WOORIDURI_DEMO_ISOLATED_DB", matches = "true")
@@ -36,10 +36,9 @@ class DemoFlowIntegrationTest {
     @Autowired DemoCloseController demo;
 
     @Test
-    void runsDaysInOrderAndResetsToStart() {
-        rejected("START_POINT_REQUIRED", () -> close(FIRST));
-        rejected("START_POINT_REQUIRED", () -> demo.reset());
-        demo.saveStart(new DemoStartRequest(FIRST));
+    void runsDaysOnlyInOrder() {
+        rejected("START_REQUIRED", () -> close(FIRST));
+        demo.start(new DemoStartRequest(FIRST));
         var start = checksums();
 
         // 순서가 다른 버튼은 데이터를 바꾸지 않고 거절한다.
@@ -47,29 +46,14 @@ class DemoFlowIntegrationTest {
         rejected("OUT_OF_ORDER", () -> close(FIRST.plusDays(1)));
         assertEquals(start, checksums());
 
-        List<Integer> firstRun = runAllDays();
-        assertNotEquals(start, checksums());
-        rejected("ALREADY_DONE", () -> close(FIRST));
-        rejected("RESET_REQUIRED", () -> demo.saveStart(new DemoStartRequest(FIRST)));
-
-        var reset = demo.reset();
-        assertEquals(FIRST, reset.nextDate());
-        assertEquals("PG_CLOSE", reset.nextStep());
-        assertEquals(start, checksums());
-        // 초기화 뒤 다시 1일부터 실행해도 결과가 같아야 한다.
-        assertEquals(firstRun, runAllDays());
-    }
-
-    private List<Integer> runAllDays() {
-        var results = new java.util.ArrayList<Integer>();
         for (int i = 0; i < 8; i++) {
             LocalDate day = FIRST.plusDays(i);
-            results.add(close(day).payments());
+            assertTrue(close(day).payments() > 0);
             collect(day);
             assertEquals(day.plusDays(1), demo.progress().nextDate());
         }
-        results.add(bank.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_deposit", Integer.class));
-        return results;
+        rejected("ALREADY_DONE", () -> close(FIRST));
+        rejected("ALREADY_STARTED", () -> demo.start(new DemoStartRequest(FIRST)));
     }
 
     private com.woori.wooriduri.external.dto.PgCloseResponse close(LocalDate day) {

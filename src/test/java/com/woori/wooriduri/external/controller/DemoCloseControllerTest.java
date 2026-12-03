@@ -34,7 +34,7 @@ class DemoCloseControllerTest {
     private final MockPgSettlementService mockPg = mock(MockPgSettlementService.class);
     private final ExternalDailyImportService daily = mock(ExternalDailyImportService.class);
     // 시연 모드가 꺼진 기본 상태에서는 순서 검사 없이 기존처럼 바로 실행한다.
-    private final DemoFlowService flow = new DemoFlowService(false, false, false, null, null, daily, null);
+    private final DemoFlowService flow = new DemoFlowService(false, false, false, null, null, daily);
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new DemoCloseController(mockPg, daily, flow)).build();
 
     @Test
@@ -52,8 +52,8 @@ class DemoCloseControllerTest {
     }
 
     @Test
-    void resetIsRejectedWhenDemoModeIsOff() throws Exception {
-        mvc.perform(post("/api/demo/reset"))
+    void startIsRejectedWhenDemoModeIsOff() throws Exception {
+        mvc.perform(post("/api/demo/start").contentType(MediaType.APPLICATION_JSON).content("{\"date\":\"2026-12-01\"}"))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.code").value("DEMO_DISABLED"));
     }
