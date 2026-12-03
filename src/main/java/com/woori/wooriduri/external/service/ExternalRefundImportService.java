@@ -1,11 +1,12 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: 플랫폼 취소 요청, PG 미송금 확정 및 고객 환불 결과를 수집합니다.
+ * 날짜: 2026-12-04
+ * 기능: 기준 시각까지의 플랫폼 취소 요청, PG 미송금 확정 및 고객 환불 결과를 수집합니다.
  */
 package com.woori.wooriduri.external.service;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.Map;
 import javax.sql.DataSource;
 
@@ -45,6 +46,11 @@ public class ExternalRefundImportService {
 
     /** 주문의 취소 요청을 환불 심사에 연결한다. 자금 반환은 정산계 승인 후 계정계가 실행한다. */
     public void collectRequests() {
+        collectRequests(null);
+    }
+
+    /** 기준 시각보다 나중에 요청된 취소는 다음 수집으로 미룬다. null이면 전체를 수집한다. */
+    public void collectRequests(LocalDateTime throughUtc) {
         long after = 0;
         while (true) {
             var rows = platform.query("""
@@ -54,10 +60,11 @@ public class ExternalRefundImportService {
                 JOIN platform_db.platform_company c ON c.platform_key = t.platform_key
                 WHERE t.trade_id > ? AND t.cancel_status = 'REQUESTED'
                   AND t.cancel_request_id IS NOT NULL AND t.pg_payment_id IS NOT NULL
+                  AND (? IS NULL OR t.cancel_requested_at IS NULL OR t.cancel_requested_at <= ?)
                 ORDER BY t.trade_id LIMIT ?
                 """, (rs, i) -> new Cancellation(rs.getLong(1), rs.getString(2), rs.getString(3),
                     rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getBigDecimal(8)),
-                after, PAGE_SIZE);
+                after, throughUtc, throughUtc, PAGE_SIZE);
             for (var row : rows) {
                 after = row.id();
                 transaction.executeWithoutResult(status -> receiveRequest(row));

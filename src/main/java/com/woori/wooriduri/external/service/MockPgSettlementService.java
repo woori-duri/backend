@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-03
- * 기능: 모의 PG가 하루치 승인 결제를 가맹점별로 묶어 결제 대금 입금·은행 송금 출금과 정산명세·송금 완료 전문을 생성하고 배치별 결과를 돌려줍니다.
+ * 날짜: 2026-12-04
+ * 기능: 모의 PG가 하루치 승인 결제를 가맹점별로 묶어 은행에 송금하고 정산명세·송금 완료·취소 미송금 전문을 생성합니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -37,15 +37,20 @@ public class MockPgSettlementService {
     static final String BANK_REMITTANCE = "BANK_REMITTANCE";
     /** 한 SQL로 저장할 결제 수. 멀리 있는 PG DB와의 왕복 횟수를 줄인다. */
     private static final int WRITE_CHUNK = 250;
+    /** 취소 요청으로 송금하지 않은 결제를 알리는 전문 번호의 앞부분. 뒤에 결제 번호가 붙는다. */
+    static final String EXCLUDED_MESSAGE = "MOCK-REMIT-EXCLUDED:";
 
     private final JdbcTemplate pg;
+    private final JdbcTemplate platform;
     private final ObjectMapper json;
     private final TransactionTemplate transaction;
     private final java.util.concurrent.locks.ReentrantLock running = new java.util.concurrent.locks.ReentrantLock();
 
     public MockPgSettlementService(@Qualifier("pgJdbcTemplate") JdbcTemplate pg,
+            @Qualifier("platformJdbcTemplate") JdbcTemplate platform,
             @Qualifier("pgDataSource") DataSource pgDataSource, ObjectMapper json) {
         this.pg = pg;
+        this.platform = platform;
         this.json = json;
         this.transaction = new TransactionTemplate(new JdbcTransactionManager(pgDataSource));
     }
@@ -90,12 +95,13 @@ public class MockPgSettlementService {
         // 원천 승인 시각은 UTC로 저장되어 있으므로 한국 영업일 범위를 UTC로 바꿔 조회한다.
         LocalDateTime from = toUtc(day);
         LocalDateTime to = toUtc(day.plusDays(1));
+        List<Long> rejectedCancels = rejectedCancels(from, to);
         List<Long> merchants = pg.queryForList("""
             SELECT DISTINCT merchant_key FROM pg_db.pg_transaction
             WHERE approved_at >= ? AND approved_at < ? AND status = 'APPROVED' AND batch_id IS NULL
-              AND cancel_requested_at IS NULL AND platform_cancel_request_id IS NULL
+              AND %s
             ORDER BY merchant_key
-            """, Long.class, from, to);
+            """.formatted(remittable(rejectedCancels)), Long.class, with(rejectedCancels, from, to));
         int batches = 0;
         int payments = 0;
         int insufficient = 0;
@@ -105,7 +111,7 @@ public class MockPgSettlementService {
         for (long merchant : merchants) {
             Batch batch;
             try {
-                batch = transaction.execute(status -> settleMerchant(merchant, day, from, to));
+                batch = transaction.execute(status -> settleMerchant(merchant, day, from, to, rejectedCancels));
             } catch (InsufficientFund exception) {
                 // 결제 대금 입금 뒤 같은 금액을 송금하므로 정상 흐름에서는 발생하지 않는다. 기존 잔액 불일치를 막는 방어 장치다.
                 // 배치번호·자금 이력·전문이 함께 롤백되어 원인 확인 후 같은 정산일로 다시 실행할 수 있다.
@@ -120,7 +126,70 @@ public class MockPgSettlementService {
                 items.add(new BatchSummary(batch.batchId(), batch.platformCode(), batch.count(), batch.amount()));
             }
         }
+        announceExcluded(from, to, rejectedCancels);
         return new SettlementResult(batches, payments, amount, insufficient, List.copyOf(items));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-04
+     * 기능: 취소 요청이 있었지만 플랫폼에서 거절되어 정상 송금해야 하는 결제 번호를 찾습니다.
+     */
+    private List<Long> rejectedCancels(LocalDateTime from, LocalDateTime to) {
+        // PG 결제에는 취소 요청 여부만 있고 거절 여부는 플랫폼 주문에만 있다.
+        Map<String, Long> requested = new LinkedHashMap<>();
+        pg.query("""
+            SELECT platform_cancel_request_id, transaction_id FROM pg_db.pg_transaction
+            WHERE approved_at >= ? AND approved_at < ? AND status = 'APPROVED' AND batch_id IS NULL
+              AND platform_cancel_request_id IS NOT NULL
+            """, rs -> {
+                requested.put(rs.getString(1), rs.getLong(2));
+            }, from, to);
+        if (requested.isEmpty()) {
+            return List.of();
+        }
+        return platform.queryForList("SELECT cancel_request_id FROM platform_db.platform_trade"
+            + " WHERE cancel_status = 'REJECTED' AND cancel_request_id IN ("
+            + String.join(", ", Collections.nCopies(requested.size(), "?")) + ")",
+            String.class, requested.keySet().toArray()).stream().map(requested::get).toList();
+    }
+
+    /** 취소 요청이 없거나 거절된 결제만 송금한다. 값은 with()로 뒤에 이어 바인딩한다. */
+    private static String remittable(List<Long> rejectedCancels) {
+        String normal = "cancel_requested_at IS NULL AND platform_cancel_request_id IS NULL";
+        return rejectedCancels.isEmpty() ? "(" + normal + ")" : "((" + normal + ") OR transaction_id IN ("
+            + String.join(", ", Collections.nCopies(rejectedCancels.size(), "?")) + "))";
+    }
+
+    private static Object[] with(List<Long> rejectedCancels, Object... first) {
+        List<Object> values = new ArrayList<>(List.of(first));
+        values.addAll(rejectedCancels);
+        return values.toArray();
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-04
+     * 기능: 취소 요청으로 송금에서 뺀 결제를 은행에 알려 입금 없이 환불을 끝낼 수 있게 합니다.
+     */
+    private void announceExcluded(LocalDateTime from, LocalDateTime to, List<Long> rejectedCancels) {
+        // 결제 번호로 고정한 메시지 키로 같은 날짜를 다시 마감해도 한 번만 만든다.
+        pg.update("""
+            INSERT INTO pg_db.pg_outbox
+                (message_id, merchant_key, message_type, payload, payload_hash, status, created_at)
+            SELECT src.message_id, src.merchant_key, 'REFUND_REMITTANCE_EXCLUDED', src.body,
+                   SHA2(CAST(src.body AS CHAR CHARACTER SET utf8mb4), 256), 'PENDING', UTC_TIMESTAMP(3)
+            FROM (
+                SELECT CONCAT('%s', t.transaction_id) AS message_id, m.merchant_key,
+                       JSON_OBJECT('pg_id', m.pg_id, 'platform_code', m.platform_code,
+                           'payment_id', t.payment_id, 'order_id', t.order_ref,
+                           'amount', CAST(t.amount_krw AS CHAR), 'currency', 'KRW', 'status', 'EXCLUDED') AS body
+                FROM pg_db.pg_transaction t JOIN pg_db.pg_merchant m ON m.merchant_key = t.merchant_key
+                WHERE t.approved_at >= ? AND t.approved_at < ? AND t.status = 'APPROVED' AND t.batch_id IS NULL
+                  AND t.platform_cancel_request_id IS NOT NULL AND NOT %s
+            ) src
+            ON DUPLICATE KEY UPDATE outbox_id = pg_outbox.outbox_id
+            """.formatted(EXCLUDED_MESSAGE, remittable(rejectedCancels)), with(rejectedCancels, from, to));
     }
 
     /**
@@ -128,7 +197,8 @@ public class MockPgSettlementService {
      * 날짜: 2026-12-03
      * 기능: 한 가맹점의 결제에 배치번호를 묶음으로 붙이고 결제 대금 입금·PG 재원 송금 출금과 두 전문을 한 트랜잭션에 기록합니다.
      */
-    private Batch settleMerchant(long merchantKey, LocalDate day, LocalDateTime from, LocalDateTime to) {
+    private Batch settleMerchant(long merchantKey, LocalDate day, LocalDateTime from, LocalDateTime to,
+            List<Long> rejectedCancels) {
         // 가맹점 행을 잠가 같은 정산일의 동시 실행이 같은 배치를 두 번 만들지 않게 한다.
         Merchant merchant = pg.queryForObject("""
             SELECT merchant_key, pg_id, pg_merchant_id, platform_code, bank_fund_account_ref
@@ -146,9 +216,11 @@ public class MockPgSettlementService {
         List<Payment> payments = pg.query("""
             SELECT transaction_id, payment_id, amount_krw FROM pg_db.pg_transaction
             WHERE merchant_key = ? AND approved_at >= ? AND approved_at < ? AND status = 'APPROVED'
-              AND batch_id IS NULL AND cancel_requested_at IS NULL AND platform_cancel_request_id IS NULL
+              AND batch_id IS NULL AND %s
             ORDER BY transaction_id FOR UPDATE
-            """, (rs, i) -> new Payment(rs.getLong(1), rs.getString(2), rs.getBigDecimal(3)), merchantKey, from, to);
+            """.formatted(remittable(rejectedCancels)),
+            (rs, i) -> new Payment(rs.getLong(1), rs.getString(2), rs.getBigDecimal(3)),
+            with(rejectedCancels, merchantKey, from, to));
         if (payments.isEmpty()) {
             return null;
         }
@@ -293,12 +365,17 @@ public class MockPgSettlementService {
 
     record Payment(long id, String paymentId, BigDecimal amount) {}
 
+    /** 같은 결제일의 배치번호는 모두 이 값으로 시작한다. */
+    static String batchPrefix(LocalDate day) {
+        return "PGB-" + day.format(DateTimeFormatter.BASIC_ISO_DATE) + "-";
+    }
+
     /** 전문 번호는 기존 일일 수집 패턴(LAB-DAILY-%-yyyyMMdd:%)에 맞춘다. */
     record Ids(String batchId, String depositMessageId, String remittanceMessageId, String bankTransactionRef) {
         static Ids of(LocalDate day, String pgId, String mid) {
             String date = day.format(DateTimeFormatter.BASIC_ISO_DATE);
             String suffix = date + ":" + pgId + ":" + mid;
-            String batchId = "PGB-" + date + "-" + pgId + "-" + mid;
+            String batchId = batchPrefix(day) + pgId + "-" + mid;
             return new Ids(batchId, "LAB-DAILY-DEPOSIT-" + suffix, "LAB-DAILY-REMIT-" + suffix, "SIM-BTX-" + batchId);
         }
     }

@@ -1,10 +1,11 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-03
- * 기능: 격리된 7-2 목데이터로 시연 버튼이 날짜 순서대로만 실행되고 거절된 요청은 데이터를 바꾸지 않는지 검증합니다.
+ * 날짜: 2026-12-04
+ * 기능: 격리된 7-2 목데이터로 시연 버튼이 날짜 순서대로만 실행되고 거절된 요청은 데이터를 바꾸지 않으며 날짜별 입금과 환불이 날짜에 맞게 끝까지 처리되는지 검증합니다.
  */
 package com.woori.wooriduri.external;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -49,11 +50,44 @@ class DemoFlowIntegrationTest {
         for (int i = 0; i < 8; i++) {
             LocalDate day = FIRST.plusDays(i);
             assertTrue(close(day).payments() > 0);
+            BigDecimal before = deposited();
             collect(day);
+            assertEquals(deposited().subtract(before), new BigDecimal(demo.deposits(day).amount()));
             assertEquals(day.plusDays(1), demo.progress().nextDate());
+            // 그날까지 요청된 취소만 들어온다.
+            assertEquals(platform.queryForObject("""
+                SELECT COUNT(*) FROM platform_db.platform_trade
+                WHERE cancel_status = 'REQUESTED' AND cancel_requested_at <= ?
+                """, Integer.class, day.plusDays(1).atStartOfDay().minusHours(9)), refunds(null));
         }
+
+        // 거절된 취소는 정상 결제이므로 모두 송금한다.
+        var rejectedCancels = platform.queryForList("""
+            SELECT pg_payment_id FROM platform_db.platform_trade WHERE cancel_status = 'REJECTED'
+            """, String.class);
+        assertTrue(!rejectedCancels.isEmpty());
+        assertEquals(0, pg.queryForObject("SELECT COUNT(*) FROM pg_db.pg_transaction WHERE batch_id IS NULL AND payment_id IN ("
+            + String.join(", ", java.util.Collections.nCopies(rejectedCancels.size(), "?")) + ")",
+            Integer.class, rejectedCancels.toArray()));
+
+        // 정산계가 승인하기 전에는 환불이 끝나지 않고, 승인하면 다음 수집에서 끝난다.
+        int requested = refunds(null);
+        assertEquals(requested, refunds("REQUESTED"));
+        bank.update("UPDATE bank_settlement_db.settlement_refund SET status = 'APPROVED'");
+        close(FIRST.plusDays(8));
+        collect(FIRST.plusDays(8));
+        assertEquals(requested, refunds("COMPLETED"));
         rejected("ALREADY_DONE", () -> close(FIRST));
         rejected("ALREADY_STARTED", () -> demo.start(new DemoStartRequest(FIRST)));
+    }
+
+    private Integer refunds(String status) {
+        return bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_refund WHERE ? IS NULL OR status = ?",
+            Integer.class, status, status);
+    }
+
+    private BigDecimal deposited() {
+        return bank.queryForObject("SELECT COALESCE(SUM(amount), 0) FROM bank_core_db.core_deposit", BigDecimal.class);
     }
 
     private com.woori.wooriduri.external.dto.PgCloseResponse close(LocalDate day) {

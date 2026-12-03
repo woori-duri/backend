@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-03
- * 기능: 격리된 7-2 목데이터로 모의 PG 마감의 묶음 저장이 누적 잔액과 중복 방지를 지키고 SQL 횟수를 줄이는지 검증합니다.
+ * 기능: 격리된 7-2 목데이터로 모의 PG 마감과 정산명세 수집의 묶음 저장이 금액과 중복 방지를 지키고 SQL 횟수를 줄이는지 검증합니다.
  */
 package com.woori.wooriduri.external;
 
@@ -9,6 +9,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 
 import com.woori.wooriduri.external.service.MockPgSettlementService;
+import com.woori.wooriduri.external.service.PgBatchImportService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,7 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MockPgSettlementBatchIntegrationTest {
     private static final LocalDate DAY = LocalDate.of(2026, 12, 4);
     @Autowired @Qualifier("pgJdbcTemplate") JdbcTemplate pg;
+    @Autowired @Qualifier("bankJdbcTemplate") JdbcTemplate bank;
     @Autowired MockPgSettlementService service;
+    @Autowired PgBatchImportService statements;
 
     @Test
     void closesLargeDayInChunksWithRunningBalance() {
@@ -41,11 +44,11 @@ class MockPgSettlementBatchIntegrationTest {
               AND t.cancel_requested_at IS NULL AND t.platform_cancel_request_id IS NULL
             """);
         BigDecimal before = balances();
-        long questions = questions();
+        long questions = questions(pg);
 
         var result = service.settle(DAY);
 
-        long used = questions() - questions;
+        long used = questions(pg) - questions;
         System.out.println("결제 " + result.payments() + "건 마감에 사용한 PG DB 명령 수: " + used);
         assertTrue(result.payments() > 10_000);
         assertTrue(used < result.payments() / 10, "PG DB 명령 수: " + used);
@@ -67,13 +70,40 @@ class MockPgSettlementBatchIntegrationTest {
 
         // 같은 날짜를 다시 마감해도 새 배치를 만들지 않는다.
         assertEquals(0, service.settle(DAY).batches());
+
+        // 은행이 저장한 명세 상세는 신고 건수·금액과 같고 다시 수집해도 늘지 않는다.
+        long bankQuestions = questions(bank);
+        assertTrue(statements.collect(DAY).applied() > 0);
+        long bankUsed = questions(bank) - bankQuestions;
+        int items = items();
+        System.out.println("명세 상세 " + items + "건 저장에 사용한 은행 DB 명령 수: " + bankUsed);
+        assertTrue(items > 5_000 && bankUsed < items / 10, "상세 " + items + "건, 은행 DB 명령 수: " + bankUsed);
+        assertEquals(0, bank.queryForObject("""
+            SELECT COUNT(*) FROM (
+                SELECT b.batch_record_id FROM bank_interface_db.interface_pg_batch b
+                LEFT JOIN bank_interface_db.interface_pg_batch_item i ON i.batch_record_id = b.batch_record_id
+                WHERE b.batch_id LIKE 'PGB-20261204-%'
+                GROUP BY b.batch_record_id
+                HAVING COUNT(i.batch_item_id) <> MAX(b.declared_count)
+                    OR SUM(i.statement_amount) <> MAX(b.declared_amount)) mismatch
+            """, Long.class));
+        assertEquals(0, statements.collect(DAY).applied());
+        assertEquals(items, items());
+    }
+
+    private int items() {
+        return bank.queryForObject("""
+            SELECT COUNT(*) FROM bank_interface_db.interface_pg_batch_item i
+            JOIN bank_interface_db.interface_pg_batch b ON b.batch_record_id = i.batch_record_id
+            WHERE b.batch_id LIKE 'PGB-20261204-%'
+            """, Integer.class);
     }
 
     private BigDecimal balances() {
         return pg.queryForObject("SELECT SUM(balance) FROM pg_db.pg_funding_account", BigDecimal.class);
     }
 
-    private long questions() {
-        return Long.parseLong(pg.queryForMap("SHOW GLOBAL STATUS LIKE 'Questions'").get("Value").toString());
+    private static long questions(JdbcTemplate jdbc) {
+        return Long.parseLong(jdbc.queryForMap("SHOW GLOBAL STATUS LIKE 'Questions'").get("Value").toString());
     }
 }

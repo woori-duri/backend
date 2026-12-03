@@ -1,6 +1,6 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 실제 은행 MySQL(7-2 스키마)에서 지급·예약·재시도·조회와 PG 반환을 검증합니다.
  */
 package com.woori.wooriduri.corebank;
@@ -1615,7 +1615,7 @@ class CorePayoutValidationTest {
             return mapped;
         }).when(source).query(org.mockito.ArgumentMatchers.anyString(),
             org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<Object>>any(),
-            org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyInt());
+            org.mockito.ArgumentMatchers.any(Object[].class));
     }
 
     private int countRefunds(RefundFixture r) {
