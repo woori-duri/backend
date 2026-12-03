@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-02
- * 기능: 실행 옵션이 켜지면 최신 거래 대사 후 일일 정산 요청을 한 번 생성합니다.
+ * 날짜: 2026-12-03
+ * 기능: 실행 옵션이 켜지면 최신 거래 대사 후 일일 정산 요청을 생성합니다.
  */
 package com.woori.wooriduri.settlement;
 
@@ -28,8 +28,8 @@ public class SettlementRequestRunner implements ApplicationRunner {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-02
-     * 기능: 대사를 최신화하고 정산 요청·항목의 생성 건수를 기록합니다.
+     * 날짜: 2026-12-03
+     * 기능: 대사를 최신화하고 정산 요청을 생성하고 처리 건수를 기록합니다.
      */
     @Override
     public void run(ApplicationArguments args) {

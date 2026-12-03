@@ -1,3 +1,1275 @@
+-- 은행 DB 초기화: 스키마·기본 데이터·법령·정산 정책·플랫폼 등록.
+-- 신규 빈 개발 DB 전용. 기존 DB에 재실행하지 않는다.
+
+-- 7-2. DB명세서 기준 | bank MySQL 8.4 초기화 SQL: 데이터베이스 → 테이블 → 외래키 순서.
+-- 새 개발용 데이터 볼륨에 1회 실행. 기존 DB 마이그레이션용 아님.
+
+SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
+SET time_zone = '+00:00';
+
+-- 00-create-databases.sql
+CREATE DATABASE IF NOT EXISTS `bank_settlement_db`
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE DATABASE IF NOT EXISTS `bank_analytics_db`
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE DATABASE IF NOT EXISTS `bank_interface_db`
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE DATABASE IF NOT EXISTS `bank_core_db`
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 01-settlement-tables.sql
+CREATE TABLE `bank_settlement_db`.`settlement_request` (
+  `request_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `platform_id` BIGINT NOT NULL,
+  `external_request_id` VARCHAR(100) NOT NULL,
+  `received_at` DATETIME(3) NOT NULL,
+  `status` VARCHAR(16) NOT NULL,
+  PRIMARY KEY (`request_id`),
+  UNIQUE KEY `uk_settlement_request_01` (platform_id,external_request_id),
+  CONSTRAINT `chk_settlement_request_01` CHECK (status IN ('RECEIVED','PROCESSING','COMPLETED','HELD'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`trade_reconciliations` (
+  `trade_reconciliation_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `platform_order_id` BIGINT NOT NULL,
+  `pg_payment_id` BIGINT NULL,
+  `trade_status` VARCHAR(30) NOT NULL,
+  `trade_reason` VARCHAR(500) NULL,
+  `platform_pg_expected_amount` DECIMAL(19,0) NULL,
+  `pg_approved_amount` DECIMAL(19,0) NULL,
+  `platform_pg_cancelled_amount` DECIMAL(19,0) NULL,
+  `pg_cancelled_amount` DECIMAL(19,0) NULL,
+  `input_snapshot` JSON NOT NULL,
+  `checked_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`trade_reconciliation_id`),
+  UNIQUE KEY `uk_trade_reconciliations_01` (platform_order_id),
+  UNIQUE KEY `uk_trade_reconciliations_02` (pg_payment_id),
+  CONSTRAINT `chk_trade_reconciliations_01` CHECK (trade_status IN ('PENDING','WAITING_DATA','PROCESSING','MATCHED','MISMATCHED')),
+  CONSTRAINT `chk_trade_reconciliations_02` CHECK (trade_status<>'MATCHED' OR (pg_payment_id IS NOT NULL AND platform_pg_expected_amount IS NOT NULL AND pg_approved_amount IS NOT NULL AND platform_pg_expected_amount=pg_approved_amount AND platform_pg_cancelled_amount IS NOT NULL AND pg_cancelled_amount IS NOT NULL AND platform_pg_cancelled_amount=pg_cancelled_amount))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`seller_settlement_items` (
+  `seller_settlement_item_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `trade_reconciliation_id` BIGINT NOT NULL,
+  `contract_id` BIGINT NULL COMMENT '아이템 생성 시 같은 플랫폼·입점사의 단일 APPROVED 계약 연결. 미확인·중복은 NULL 및 자격 HELD',
+  `eligibility_status` VARCHAR(30) NOT NULL,
+  `eligibility_reason` VARCHAR(500) NULL,
+  `qualified_at` DATETIME(3) NULL,
+  `scheduled_payout_date` DATE NULL,
+  `calculation_status` VARCHAR(20) NOT NULL,
+  `settlement_base_amount` DECIMAL(19,0) NULL,
+  `platform_fee_amount` DECIMAL(19,0) NOT NULL,
+  `seller_discount_burden_amount` DECIMAL(19,0) NULL,
+  `seller_pg_fee_burden_amount` DECIMAL(19,0) NULL,
+  `seller_settlement_amount` DECIMAL(19,0) NULL,
+  `calculation_reason` VARCHAR(500) NULL,
+  `input_snapshot` JSON NOT NULL,
+  `checked_at` DATETIME(3) NOT NULL,
+  `request_id` BIGINT NOT NULL,
+  `merchant_id` BIGINT NULL,
+  `approval_status` VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+  `approved_at` DATETIME(3) NULL,
+  `approval_mode` VARCHAR(16) NULL,
+  `scheduled_at` DATETIME(3) NULL,
+  `platform_payout_amount` DECIMAL(19,0) NULL,
+  PRIMARY KEY (`seller_settlement_item_id`),
+  UNIQUE KEY `uk_seller_settlement_items_01` (trade_reconciliation_id),
+  KEY `idx_seller_settlement_items_01` (approval_status,scheduled_at),
+  CONSTRAINT `chk_seller_settlement_items_01` CHECK (approval_status IN ('PENDING','APPROVED','HELD','CANCELED')),
+  CONSTRAINT `chk_seller_settlement_items_02` CHECK (approval_status <> 'APPROVED' OR (approved_at IS NOT NULL AND scheduled_at IS NOT NULL AND qualified_at IS NOT NULL AND scheduled_payout_date IS NOT NULL AND approval_mode IS NOT NULL AND contract_id IS NOT NULL AND merchant_id IS NOT NULL AND eligibility_status='ELIGIBLE' AND calculation_status='CALCULATED' AND settlement_base_amount IS NOT NULL AND platform_fee_amount IS NOT NULL AND seller_discount_burden_amount=0 AND seller_discount_burden_amount IS NOT NULL AND seller_pg_fee_burden_amount=0 AND seller_pg_fee_burden_amount IS NOT NULL AND seller_settlement_amount IS NOT NULL AND platform_payout_amount IS NOT NULL AND seller_settlement_amount>=0 AND platform_payout_amount>=0 AND platform_payout_amount=platform_fee_amount AND seller_settlement_amount+platform_payout_amount=settlement_base_amount)),
+  CONSTRAINT `chk_seller_settlement_items_03` CHECK (eligibility_status IN ('PENDING','WAITING_TRADE','WAITING_PAYMENT','WAITING_USAGE','ELIGIBLE','HELD','EXCLUDED')),
+  CONSTRAINT `chk_seller_settlement_items_04` CHECK (calculation_status IN ('PENDING','CALCULATED','BLOCKED')),
+  CONSTRAINT `chk_seller_settlement_items_05` CHECK (approval_mode IN ('AUTO','MANUAL'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`pg_settlement_reconciliations` (
+  `pg_settlement_reconciliation_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `batch_item_id` BIGINT NOT NULL,
+  `calculated_pg_expected_amount` DECIMAL(19,0) NULL,
+  `statement_pg_settlement_amount` DECIMAL(19,0) NULL,
+  `calculated_pg_fee_amount` DECIMAL(19,0) NULL,
+  `statement_pg_fee_amount` DECIMAL(19,0) NULL,
+  `status` VARCHAR(30) NOT NULL,
+  `reason` VARCHAR(500) NULL,
+  `input_snapshot` JSON NOT NULL,
+  `checked_at` DATETIME(3) NOT NULL,
+  `payment_record_id` BIGINT NULL,
+  PRIMARY KEY (`pg_settlement_reconciliation_id`),
+  UNIQUE KEY `uk_pg_settlement_reconciliations_01` (batch_item_id),
+  CONSTRAINT `chk_pg_settlement_reconciliations_01` CHECK (status IN ('PENDING','WAITING_DATA','MATCHED','MISMATCHED','HELD')),
+  CONSTRAINT `chk_pg_settlement_reconciliations_02` CHECK (status<>'MATCHED' OR (payment_record_id IS NOT NULL AND calculated_pg_expected_amount IS NOT NULL AND statement_pg_settlement_amount IS NOT NULL AND calculated_pg_expected_amount=statement_pg_settlement_amount AND calculated_pg_fee_amount IS NOT NULL AND calculated_pg_fee_amount=0 AND statement_pg_fee_amount IS NOT NULL AND statement_pg_fee_amount=0))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`pg_deposit_reconciliations` (
+  `pg_deposit_reconciliation_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `batch_record_id` BIGINT NOT NULL,
+  `statement_pg_payout_amount` DECIMAL(19,0) NULL,
+  `verified_bank_deposit_amount` DECIMAL(19,0) NULL,
+  `core_posted_amount` DECIMAL(19,0) NULL,
+  `deposit_status` VARCHAR(30) NOT NULL,
+  `deposit_reason` VARCHAR(500) NULL,
+  `source_evidence` JSON NOT NULL,
+  `checked_at` DATETIME(3) NOT NULL,
+  `deposit_id` BIGINT NULL,
+  PRIMARY KEY (`pg_deposit_reconciliation_id`),
+  UNIQUE KEY `uk_pg_deposit_reconciliations_01` (batch_record_id),
+  UNIQUE KEY `uk_pg_deposit_reconciliations_02` (deposit_id),
+  CONSTRAINT `chk_pg_deposit_reconciliations_01` CHECK (deposit_status IN ('PENDING','WAITING_DEPOSIT','WAITING_CORE','MATCHED','MISMATCHED')),
+  CONSTRAINT `chk_pg_deposit_reconciliations_02` CHECK (deposit_status<>'MATCHED' OR (deposit_id IS NOT NULL AND statement_pg_payout_amount IS NOT NULL AND verified_bank_deposit_amount IS NOT NULL AND core_posted_amount IS NOT NULL AND statement_pg_payout_amount=verified_bank_deposit_amount AND core_posted_amount=verified_bank_deposit_amount))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`payout_checks` (
+  `payout_check_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `platform_id` BIGINT NOT NULL,
+  `seller_id` BIGINT NOT NULL,
+  `scheduled_payout_date` DATE NOT NULL,
+  `seller_planned_payout_amount` DECIMAL(19,0) NOT NULL,
+  `available_pg_fund_amount` DECIMAL(19,0) NULL,
+  `fund_check_status` VARCHAR(30) NOT NULL,
+  `seller_check_status` VARCHAR(20) NOT NULL,
+  `duplicate_check_status` VARCHAR(20) NOT NULL,
+  `hold_check_status` VARCHAR(20) NOT NULL,
+  `payout_status` VARCHAR(20) NOT NULL,
+  `reason_codes` JSON NOT NULL,
+  `reason_detail` VARCHAR(1000) NULL,
+  `input_snapshot` JSON NOT NULL,
+  `checked_at` DATETIME(3) NOT NULL,
+  `seller_settlement_item_id` BIGINT NOT NULL,
+  PRIMARY KEY (`payout_check_id`),
+  UNIQUE KEY `uk_payout_checks_01` (seller_settlement_item_id),
+  CONSTRAINT `chk_payout_checks_01` CHECK (payout_status IN ('PENDING','PAYABLE','WAITING','HELD','EXCLUDED')),
+  CONSTRAINT `chk_payout_checks_02` CHECK (payout_status<>'PAYABLE' OR (fund_check_status='SUFFICIENT' AND seller_check_status='VALID' AND duplicate_check_status='CLEAR' AND hold_check_status='CLEAR' AND seller_planned_payout_amount>0))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`settlement_payout_instruction` (
+  `payout_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `seller_settlement_item_id` BIGINT NOT NULL,
+  `deposit_id` BIGINT NOT NULL,
+  `settlement_account_id` BIGINT NOT NULL,
+  `from_account_id` BIGINT NOT NULL,
+  `to_account_id` BIGINT NOT NULL,
+  `recipient_type` VARCHAR(20) NOT NULL,
+  `amount` DECIMAL(19,0) NOT NULL,
+  `scheduled_at` DATETIME(3) NOT NULL,
+  `status` VARCHAR(16) NOT NULL,
+  `reserved_amount` DECIMAL(19,0) NOT NULL DEFAULT 0,
+  `created_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`payout_id`),
+  UNIQUE KEY `uk_settlement_payout_instruction_01` (seller_settlement_item_id,recipient_type),
+  KEY `idx_settlement_payout_instruction_01` (status,scheduled_at),
+  CONSTRAINT `chk_settlement_payout_instruction_01` CHECK (recipient_type IN ('MERCHANT','PLATFORM')),
+  CONSTRAINT `chk_settlement_payout_instruction_02` CHECK (status IN ('SCHEDULED','RESERVED','PAID','CANCELED','HELD')),
+  CONSTRAINT `chk_settlement_payout_instruction_03` CHECK (amount>0 AND ((status='RESERVED' AND reserved_amount=amount) OR (status<>'RESERVED' AND reserved_amount=0)))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`settlement_refund` (
+  `refund_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `payment_record_id` BIGINT NOT NULL,
+  `order_record_id` BIGINT NULL,
+  `platform_message_id` BIGINT NULL,
+  `pg_message_id` BIGINT NULL,
+  `pg_result_message_id` BIGINT NULL,
+  `amount` DECIMAL(19,0) NOT NULL,
+  `status` VARCHAR(24) NOT NULL,
+  `reason` VARCHAR(500) NULL,
+  `requested_at` DATETIME(3) NOT NULL,
+  `updated_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`refund_id`),
+  UNIQUE KEY `uk_settlement_refund_01` (payment_record_id),
+  CONSTRAINT `chk_settlement_refund_01` CHECK (amount>0),
+  CONSTRAINT `chk_settlement_refund_02` CHECK (status IN ('REQUESTED','HELD','APPROVED','BANK_RETURNED','COMPLETED','REJECTED')),
+  CONSTRAINT `chk_settlement_refund_03` CHECK (status<>'COMPLETED' OR pg_result_message_id IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`settlement_event` (
+  `event_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `actor_id` BIGINT NULL,
+  `entity_type` VARCHAR(40) NOT NULL,
+  `entity_id` BIGINT NOT NULL,
+  `event_type` VARCHAR(40) NOT NULL,
+  `event_key` VARCHAR(128) NOT NULL,
+  `evidence` JSON NOT NULL,
+  `occurred_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`event_id`),
+  UNIQUE KEY `uk_settlement_event_01` (event_key),
+  KEY `idx_settlement_event_01` (entity_type,entity_id,occurred_at),
+  KEY `idx_settlement_event_02` (occurred_at,event_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`industry` (
+  `industry_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `industry_code` VARCHAR(32) NOT NULL,
+  `industry_name` VARCHAR(100) NOT NULL,
+  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (`industry_id`),
+  UNIQUE KEY `uk_industry_01` (industry_code),
+  CONSTRAINT `chk_industry_01` CHECK (is_active IN (0,1))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`law` (
+  `law_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `category` VARCHAR(32) NOT NULL,
+  `law_type` VARCHAR(32) NOT NULL,
+  `law_name` VARCHAR(255) NOT NULL,
+  `provision` VARCHAR(255) NOT NULL,
+  `version_label` VARCHAR(128) NOT NULL,
+  `effective_from` DATE NOT NULL,
+  `source_text` LONGTEXT NOT NULL,
+  `source_url` VARCHAR(2048) NOT NULL,
+  `verified_at` DATE NULL,
+  PRIMARY KEY (`law_id`),
+  UNIQUE KEY `uk_law_01` (category,law_type,law_name,provision,version_label)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`industry_template` (
+  `template_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `industry_id` BIGINT NOT NULL,
+  `version` VARCHAR(64) NOT NULL,
+  `status` VARCHAR(20) NOT NULL,
+  `approved_by` BIGINT NULL,
+  `approved_at` DATETIME(3) NULL,
+  `rejection_reason` VARCHAR(500) NULL,
+  `recipients` JSON NOT NULL,
+  `fee_policy` JSON NOT NULL,
+  `confirm_rule` JSON NOT NULL,
+  `settlement_cycle` JSON NOT NULL,
+  `refund_policy` JSON NULL COMMENT '저장·제공 전용 일수별 수수료율 목록(days, fee_rate_percent). 정산·환불 계산에 미적용',
+  `custom_fields` JSON NOT NULL,
+  `law_refs` JSON NOT NULL,
+  PRIMARY KEY (`template_id`),
+  UNIQUE KEY `uk_industry_template_01` (industry_id,version),
+  CONSTRAINT `chk_industry_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED')),
+  CONSTRAINT `chk_industry_template_02` CHECK (status <> 'APPROVED' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
+  CONSTRAINT `chk_industry_template_03` CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`user_account` (
+  `user_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `username` VARCHAR(64) NOT NULL,
+  `password_hash` VARCHAR(255) NOT NULL,
+  `role` VARCHAR(32) NOT NULL,
+  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `created_at` DATETIME(3) NOT NULL,
+  `platform_id` BIGINT NULL,
+  `merchant_id` BIGINT NULL,
+  PRIMARY KEY (`user_id`),
+  UNIQUE KEY `uk_user_account_01` (username),
+  CONSTRAINT `chk_user_account_01` CHECK (is_active IN (0,1)),
+  CONSTRAINT `chk_user_account_02` CHECK (role IN ('BANK_ADMIN','PLATFORM','MERCHANT')),
+  CONSTRAINT `chk_user_account_03` CHECK ((role='BANK_ADMIN' AND platform_id IS NULL AND merchant_id IS NULL) OR (role='PLATFORM' AND platform_id IS NOT NULL AND merchant_id IS NULL) OR (role='MERCHANT' AND platform_id IS NULL AND merchant_id IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`platform` (
+  `platform_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `platform_code` VARCHAR(64) NOT NULL,
+  `platform_name` VARCHAR(100) NOT NULL,
+  `industry_id` BIGINT NOT NULL,
+  `settlement_account_id` BIGINT NULL,
+  `status` VARCHAR(20) NOT NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`platform_id`),
+  UNIQUE KEY `uk_platform_01` (platform_code),
+  CONSTRAINT `chk_platform_01` CHECK (status IN ('DRAFT','ACTIVE','SUSPENDED'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`platform_template` (
+  `platform_template_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `platform_id` BIGINT NOT NULL,
+  `industry_template_id` BIGINT NOT NULL,
+  `version` VARCHAR(64) NOT NULL,
+  `status` VARCHAR(20) NOT NULL,
+  `override_fields` JSON NOT NULL,
+  `final_fields` JSON NOT NULL,
+  `hold_policy` JSON NULL COMMENT '저장·제공 전용 보류 설정. 정산 판단·지급액 계산에 미적용',
+  `approved_by` BIGINT NULL,
+  `approved_at` DATETIME(3) NULL,
+  `rejection_reason` VARCHAR(500) NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`platform_template_id`),
+  UNIQUE KEY `uk_platform_template_01` (platform_id,version),
+  UNIQUE KEY `uk_platform_template_02` (platform_id,platform_template_id),
+  CONSTRAINT `chk_platform_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED')),
+  CONSTRAINT `chk_platform_template_02` CHECK (status <> 'APPROVED' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
+  CONSTRAINT `chk_platform_template_03` CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`merchant` (
+  `merchant_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `platform_id` BIGINT NOT NULL,
+  `external_merchant_id` VARCHAR(64) NOT NULL,
+  `merchant_code` VARCHAR(64) NOT NULL,
+  `merchant_name` VARCHAR(100) NOT NULL,
+  `settlement_account_id` BIGINT NULL,
+  `status` VARCHAR(20) NOT NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`merchant_id`),
+  UNIQUE KEY `uk_merchant_01` (platform_id,external_merchant_id),
+  UNIQUE KEY `uk_merchant_02` (platform_id,merchant_id),
+  UNIQUE KEY `uk_merchant_03` (platform_id,merchant_code),
+  CONSTRAINT `chk_merchant_01` CHECK (status IN ('DRAFT','ACTIVE','SUSPENDED'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_settlement_db`.`settlement_account` (
+  `account_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `owner_type` VARCHAR(20) NOT NULL,
+  `bank_code` VARCHAR(16) NOT NULL,
+  `bank_name` VARCHAR(100) NOT NULL,
+  `account_number` VARBINARY(512) NOT NULL,
+  `account_holder` VARCHAR(100) NOT NULL,
+  `is_verified` TINYINT(1) NOT NULL DEFAULT 0,
+  `status` VARCHAR(20) NOT NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  `platform_id` BIGINT NULL,
+  `merchant_id` BIGINT NULL,
+  `core_account_id` BIGINT NULL,
+  PRIMARY KEY (`account_id`),
+  CONSTRAINT `chk_settlement_account_01` CHECK (is_verified IN (0,1)),
+  CONSTRAINT `chk_settlement_account_02` CHECK ((owner_type='PLATFORM' AND platform_id IS NOT NULL AND merchant_id IS NULL) OR (owner_type='MERCHANT' AND merchant_id IS NOT NULL AND platform_id IS NULL)),
+  CONSTRAINT `chk_settlement_account_03` CHECK (is_verified=0 OR core_account_id IS NOT NULL),
+  CONSTRAINT `chk_settlement_account_04` CHECK (status IN ('ACTIVE','INACTIVE'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 아이템 생성 시 현재 단일 APPROVED 계약을 연결하고 연결된 contract_id는 자동 교체하지 않는다.
+-- 승인 계약 미확인·중복이면 contract_id=NULL, 자격 HELD, 계산 BLOCKED 및 사유를 저장한다.
+-- 계약 미확인 항목의 계약 연결은 추후 명시적 재심사에서 수행한다.
+-- 승인 서비스는 merchant 행을 잠근 트랜잭션에서 기존 APPROVED를 RETIRED로 전환하고
+-- 새 판본을 승인한다. 플랫폼·입점사별 APPROVED 최대 1건은 이 승인 절차로 보장한다.
+-- 지급액은 원금-플랫폼 수수료이며 refund_policy/hold_policy는 저장·제공만 한다.
+CREATE TABLE `bank_settlement_db`.`platform_merchant_contract` (
+  `contract_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `platform_id` BIGINT NOT NULL,
+  `platform_template_id` BIGINT NOT NULL,
+  `contract_version` VARCHAR(64) NOT NULL,
+  `fee_bps` INT UNSIGNED NULL COMMENT '확정 수수료율. 1퍼센트=100bp',
+  `recipients` JSON NULL,
+  `confirm_rule` JSON NULL COMMENT '정산 시작 기준: trigger_source, event, days',
+  `settlement_cycle` JSON NULL COMMENT 'qualified_at 기준 지급 조건: payout_days, day_basis',
+  `refund_policy` JSON NULL COMMENT '저장·제공 전용 일수별 수수료율 목록(days, fee_rate_percent). 정산·환불 계산에 미적용',
+  `hold_policy` JSON NULL COMMENT '저장·제공 전용 보류 설정. 정산 판단·지급액 계산에 미적용',
+  `custom_fields` JSON NULL,
+  `reviewed_by` BIGINT NULL,
+  `reviewed_at` DATETIME(3) NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  `merchant_id` BIGINT NOT NULL,
+  `status` VARCHAR(20) NOT NULL,
+  PRIMARY KEY (`contract_id`),
+  UNIQUE KEY `uk_platform_merchant_contract_01` (platform_id,merchant_id,contract_version),
+  KEY `idx_platform_merchant_contract_01` (platform_id,merchant_id,status),
+  CONSTRAINT `chk_platform_merchant_contract_02` CHECK (fee_bps<=10000),
+  CONSTRAINT `chk_platform_merchant_contract_03` CHECK (status <> 'APPROVED' OR (reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND fee_bps IS NOT NULL AND recipients IS NOT NULL AND confirm_rule IS NOT NULL AND settlement_cycle IS NOT NULL AND custom_fields IS NOT NULL)),
+  CONSTRAINT `chk_platform_merchant_contract_04` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED','RETIRED'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 02-analytics-tables.sql
+CREATE TABLE `bank_analytics_db`.`analytics_payment` (
+  `payment_record_id` BIGINT NOT NULL,
+  `industry` VARCHAR(32) NULL,
+  `source_lineage` JSON NULL,
+  `source_revision` INT UNSIGNED NOT NULL,
+  `loaded_at` DATETIME(3) NOT NULL,
+  `platform_id` VARCHAR(64) NOT NULL,
+  `merchant_id` VARCHAR(64) NULL,
+  `pg_id` VARCHAR(64) NOT NULL,
+  `payment_id` VARCHAR(100) NOT NULL,
+  `order_id` VARCHAR(64) NOT NULL,
+  `payment_amount` DECIMAL(19,0) NOT NULL,
+  `cancel_amount` DECIMAL(19,0) NOT NULL,
+  `payment_status` VARCHAR(20) NOT NULL,
+  `payment_method` VARCHAR(32) NULL,
+  `card_issuer` VARCHAR(32) NULL,
+  `card_acquirer` VARCHAR(32) NULL,
+  `card_type` VARCHAR(16) NULL,
+  `card_owner_type` VARCHAR(16) NULL,
+  `installment_months` INT UNSIGNED NULL,
+  `is_interest_free` TINYINT(1) NULL,
+  `interest_payer` VARCHAR(32) NULL,
+  `card_amount_krw` DECIMAL(19,0) NULL,
+  `use_card_point` TINYINT(1) NULL,
+  `easy_pay_provider` VARCHAR(32) NULL,
+  `easy_pay_funding_type` VARCHAR(16) NULL,
+  `easy_pay_amount_krw` DECIMAL(19,0) NULL,
+  `easy_pay_discount_amount_krw` DECIMAL(19,0) NULL,
+  `payment_at` DATETIME(3) NOT NULL,
+  `canceled_at` DATETIME(3) NULL,
+  `payment_date` DATE NOT NULL,
+  `service_completed_at` DATETIME(3) NULL,
+  `is_synthetic` TINYINT(1) NULL,
+  `source_dataset_id` VARCHAR(128) NULL,
+  `order_revision` INT UNSIGNED NULL,
+  PRIMARY KEY (`payment_record_id`),
+  UNIQUE KEY `uk_analytics_payment_01` (pg_id,payment_id),
+  KEY `idx_analytics_payment_01` (platform_id,merchant_id,payment_date),
+  CONSTRAINT `chk_analytics_payment_01` CHECK (is_synthetic IN (0,1))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_analytics_db`.`analytics_settlement` (
+  `analytics_settlement_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `payout_id` BIGINT NOT NULL,
+  `seller_settlement_item_id` BIGINT NOT NULL,
+  `payment_record_id` BIGINT NULL,
+  `platform_id` VARCHAR(64) NULL,
+  `merchant_id` VARCHAR(64) NULL,
+  `industry` VARCHAR(32) NULL,
+  `recipient_type` VARCHAR(20) NULL,
+  `contract_id` BIGINT NULL,
+  `scheduled_amount` DECIMAL(19,0) NOT NULL,
+  `paid_amount` DECIMAL(19,0) NOT NULL DEFAULT 0,
+  `approved_at` DATETIME(3) NOT NULL,
+  `scheduled_at` DATETIME(3) NOT NULL,
+  `completed_at` DATETIME(3) NULL,
+  `payout_status` VARCHAR(32) NOT NULL,
+  `transfer_status` VARCHAR(16) NULL,
+  `attempt_count` INT UNSIGNED NULL,
+  `failure_reason` VARCHAR(500) NULL,
+  `approval_mode` VARCHAR(16) NOT NULL,
+  `loaded_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`analytics_settlement_id`),
+  UNIQUE KEY `uk_analytics_settlement_01` (payout_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_analytics_db`.`analytics_deposit` (
+  `analytics_deposit_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `deposit_id` BIGINT NOT NULL,
+  `platform_id` VARCHAR(64) NULL,
+  `pg_id` VARCHAR(64) NOT NULL,
+  `fund_account_id` BIGINT NOT NULL,
+  `external_deposit_id` VARCHAR(100) NOT NULL,
+  `bank_transaction_ref` VARCHAR(100) NOT NULL,
+  `deposit_amount` DECIMAL(19,0) NOT NULL,
+  `reserved_amount` DECIMAL(19,0) NOT NULL DEFAULT 0,
+  `paid_amount` DECIMAL(19,0) NOT NULL DEFAULT 0,
+  `returned_amount` DECIMAL(19,0) NOT NULL DEFAULT 0,
+  `payment_count` BIGINT NULL,
+  `deposit_status` VARCHAR(16) NOT NULL,
+  `reconciliation_status` VARCHAR(16) NOT NULL,
+  `deposited_at` DATETIME(3) NULL,
+  `unsettled_amount` DECIMAL(19,0) NULL,
+  `available_amount` DECIMAL(19,0) NULL,
+  `loaded_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`analytics_deposit_id`),
+  UNIQUE KEY `uk_analytics_deposit_01` (deposit_id),
+  UNIQUE KEY `uk_analytics_deposit_02` (bank_transaction_ref)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_analytics_db`.`analytics_merchant_daily` (
+  `analytics_daily_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `merchant_id` VARCHAR(64) NOT NULL,
+  `platform_id` VARCHAR(64) NOT NULL,
+  `stat_date` DATE NOT NULL,
+  `industry` VARCHAR(32) NULL,
+  `gross_sales` DECIMAL(19,0) NOT NULL,
+  `transaction_count` BIGINT NOT NULL DEFAULT 0,
+  `cancel_amount` DECIMAL(19,0) NOT NULL,
+  `cancel_count` BIGINT NOT NULL,
+  `net_sales` DECIMAL(19,0) NOT NULL,
+  `merchant_paid_amount` DECIMAL(19,0) NOT NULL,
+  `platform_fee_amount` DECIMAL(19,0) NULL,
+  `outstanding_amount` DECIMAL(19,0) NULL,
+  `settlement_count` BIGINT NOT NULL,
+  `delayed_count` BIGINT NULL,
+  `exception_count` BIGINT NULL,
+  `loaded_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`analytics_daily_id`),
+  UNIQUE KEY `uk_analytics_merchant_daily_01` (platform_id,merchant_id,stat_date)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_analytics_db`.`analytics_enterprise_report` (
+  `report_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `merchant_id` VARCHAR(64) NOT NULL,
+  `platform_id` VARCHAR(64) NOT NULL,
+  `analysis_start_date` DATE NOT NULL,
+  `analysis_end_date` DATE NOT NULL,
+  `metrics_snapshot` JSON NOT NULL,
+  `growth_analysis` TEXT NULL,
+  `cashflow_analysis` TEXT NULL,
+  `seasonality_analysis` TEXT NULL,
+  `risk_analysis` TEXT NULL,
+  `financial_insight` TEXT NULL,
+  `model_version` VARCHAR(128) NOT NULL,
+  `prompt_version` VARCHAR(64) NOT NULL,
+  `data_as_of` DATETIME(3) NOT NULL,
+  `generated_at` DATETIME(3) NOT NULL,
+  `generation_key` CHAR(64) NOT NULL,
+  PRIMARY KEY (`report_id`),
+  UNIQUE KEY `uk_analytics_enterprise_report_01` (generation_key),
+  KEY `idx_analytics_enterprise_report_01` (platform_id,merchant_id,generated_at),
+  CONSTRAINT `chk_analytics_enterprise_report_01` CHECK (analysis_end_date>=analysis_start_date)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 03-interface-tables.sql
+CREATE TABLE `bank_interface_db`.`interface_platform` (
+  `platform_id` BIGINT NOT NULL,
+  `pg_id` VARCHAR(64) NOT NULL,
+  `pg_merchant_id` VARCHAR(64) NOT NULL,
+  `fund_account_id` BIGINT NULL,
+  `payout_delay_days` INT UNSIGNED NULL COMMENT '기존 일정 보관용. 현재 정산 일정 계산에 미사용',
+  `payout_time` TIME NULL COMMENT '기존 지급 시각 보관용(KST). 현재 계산에 미사용',
+  `holiday_dates` JSON NULL COMMENT '기존 제외 날짜 보관용. 현재 계산에 미사용',
+  `policy_version` INT UNSIGNED NOT NULL,
+  `status` VARCHAR(16) NOT NULL,
+  `updated_at` DATETIME(3) NOT NULL,
+  `payout_day_unit` VARCHAR(16) NULL COMMENT '기존 일정 구분 보관용. 현재 계산은 계약 settlement_cycle 사용',
+  `weekly_terms` JSON NULL COMMENT '기존 주간 일정 보관용. 현재 계산에 미사용',
+  PRIMARY KEY (`platform_id`),
+  UNIQUE KEY `uk_interface_platform_01` (pg_id,pg_merchant_id),
+  UNIQUE KEY `uk_interface_platform_02` (fund_account_id),
+  CONSTRAINT `chk_interface_platform_01` CHECK (status IN ('DRAFT','ACTIVE','SUSPENDED')),
+  CONSTRAINT `chk_interface_platform_02` CHECK (payout_day_unit IS NULL OR payout_day_unit IN ('CALENDAR_DAY','BUSINESS_DAY','WEEKLY')),
+  CONSTRAINT `chk_interface_platform_03` CHECK (status<>'ACTIVE' OR fund_account_id IS NOT NULL),
+  CONSTRAINT `chk_interface_platform_04` CHECK (payout_delay_days IS NULL OR payout_delay_days BETWEEN 1 AND 365)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_interface_db`.`interface_message` (
+  `message_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `direction` VARCHAR(3) NOT NULL,
+  `peer_type` VARCHAR(16) NOT NULL,
+  `peer_id` VARCHAR(64) NOT NULL,
+  `message_type` VARCHAR(32) NOT NULL,
+  `external_id` VARCHAR(100) NOT NULL,
+  `payload` JSON NOT NULL,
+  `payload_hash` CHAR(64) NOT NULL,
+  `status` VARCHAR(16) NOT NULL,
+  `attempt_count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `last_error` VARCHAR(500) NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  `processed_at` DATETIME(3) NULL,
+  PRIMARY KEY (`message_id`),
+  UNIQUE KEY `uk_interface_message_01` (direction,peer_type,peer_id,message_type,external_id),
+  KEY `idx_interface_message_01` (status,created_at),
+  CONSTRAINT `chk_interface_message_01` CHECK (direction IN ('IN','OUT')),
+  CONSTRAINT `chk_interface_message_02` CHECK (peer_type IN ('PG','PLATFORM'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_interface_db`.`interface_platform_order` (
+  `order_record_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `source_message_id` BIGINT NOT NULL,
+  `platform_id` VARCHAR(64) NOT NULL,
+  `order_id` VARCHAR(64) NOT NULL,
+  `merchant_id` VARCHAR(64) NOT NULL,
+  `pg_id` VARCHAR(64) NOT NULL,
+  `pg_payment_id` VARCHAR(100) NULL,
+  `order_amount_krw` DECIMAL(19,0) NOT NULL,
+  `canceled_amount_krw` DECIMAL(19,0) NOT NULL,
+  `currency` CHAR(3) NOT NULL,
+  `order_status` VARCHAR(16) NOT NULL,
+  `service_completed_at` DATETIME(3) NULL,
+  `account_snapshot` JSON NOT NULL,
+  `source_revision` INT UNSIGNED NOT NULL,
+  `completion_event` VARCHAR(32) NULL,
+  `hold_status` VARCHAR(16) NOT NULL DEFAULT 'CLEAR',
+  `ordered_at` DATETIME(3) NOT NULL,
+  `cancel_status` VARCHAR(24) NOT NULL DEFAULT 'NONE',
+  PRIMARY KEY (`order_record_id`),
+  UNIQUE KEY `uk_interface_platform_order_01` (platform_id,order_id),
+  CONSTRAINT `chk_interface_platform_order_01` CHECK (hold_status IN ('CLEAR','HELD')),
+  CONSTRAINT `chk_interface_platform_order_02` CHECK (order_amount_krw>0),
+  CONSTRAINT `chk_interface_platform_order_03` CHECK (canceled_amount_krw IN (0,order_amount_krw)),
+  CONSTRAINT `chk_interface_platform_order_04` CHECK (source_revision>=1),
+  CONSTRAINT `chk_interface_platform_order_05` CHECK (cancel_status IN ('NONE','REQUESTED','CONFIRMED','REJECTED')),
+  CONSTRAINT `chk_interface_platform_order_06` CHECK (order_status IN ('PAID','COMPLETED','CANCELED'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_interface_db`.`interface_pg_payment` (
+  `payment_record_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `source_message_id` BIGINT NOT NULL,
+  `pg_id` VARCHAR(64) NOT NULL,
+  `payment_id` VARCHAR(100) NOT NULL,
+  `platform_id` VARCHAR(64) NOT NULL,
+  `merchant_id` VARCHAR(64) NULL,
+  `order_id` VARCHAR(64) NOT NULL,
+  `pg_merchant_id` VARCHAR(64) NOT NULL,
+  `amount_krw` DECIMAL(19,0) NOT NULL,
+  `cancel_amount_krw` DECIMAL(19,0) NOT NULL DEFAULT 0,
+  `pg_fee_krw` DECIMAL(19,0) NOT NULL,
+  `currency` CHAR(3) NOT NULL,
+  `payment_status` VARCHAR(20) NOT NULL,
+  `approved_at` DATETIME(3) NOT NULL,
+  `canceled_at` DATETIME(3) NULL,
+  `source_revision` INT UNSIGNED NOT NULL,
+  `deposit_id` BIGINT NULL,
+  `allocated_amount` DECIMAL(19,0) NULL,
+  PRIMARY KEY (`payment_record_id`),
+  UNIQUE KEY `uk_interface_pg_payment_01` (pg_id,payment_id),
+  KEY `idx_interface_pg_payment_01` (platform_id,order_id),
+  CONSTRAINT `chk_interface_pg_payment_01` CHECK (amount_krw>0),
+  CONSTRAINT `chk_interface_pg_payment_02` CHECK (cancel_amount_krw IN (0,amount_krw)),
+  CONSTRAINT `chk_interface_pg_payment_03` CHECK ((deposit_id IS NULL AND allocated_amount IS NULL) OR (deposit_id IS NOT NULL AND allocated_amount IS NOT NULL AND allocated_amount=amount_krw)),
+  CONSTRAINT `chk_interface_pg_payment_04` CHECK (source_revision>=1),
+  CONSTRAINT `chk_interface_pg_payment_05` CHECK (payment_status IN ('APPROVED','CANCELED')),
+  CONSTRAINT `chk_interface_pg_payment_06` CHECK ((payment_status='APPROVED' AND cancel_amount_krw=0 AND canceled_at IS NULL) OR (payment_status='CANCELED' AND cancel_amount_krw=amount_krw AND canceled_at IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_interface_db`.`interface_pg_batch` (
+  `batch_record_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `message_id` BIGINT NOT NULL,
+  `pg_id` VARCHAR(64) NOT NULL,
+  `batch_id` VARCHAR(100) NOT NULL,
+  `platform_code` VARCHAR(64) NOT NULL,
+  `mid` VARCHAR(64) NOT NULL,
+  `account_ref` VARCHAR(64) NOT NULL,
+  `currency` CHAR(3) NOT NULL,
+  `declared_count` INT UNSIGNED NOT NULL,
+  `declared_amount` DECIMAL(19,0) NOT NULL,
+  PRIMARY KEY (`batch_record_id`),
+  UNIQUE KEY `uk_interface_pg_batch_01` (pg_id,batch_id),
+  UNIQUE KEY `uk_interface_pg_batch_02` (message_id),
+  CONSTRAINT `chk_interface_pg_batch_01` CHECK (declared_count>0 AND declared_amount>0)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_interface_db`.`interface_pg_batch_item` (
+  `batch_item_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `batch_record_id` BIGINT NOT NULL,
+  `payment_id` VARCHAR(100) NOT NULL,
+  `statement_amount` DECIMAL(19,0) NOT NULL,
+  `statement_fee` DECIMAL(19,0) NOT NULL,
+  PRIMARY KEY (`batch_item_id`),
+  UNIQUE KEY `uk_interface_pg_batch_item_01` (batch_record_id,payment_id),
+  CONSTRAINT `chk_interface_pg_batch_item_01` CHECK (statement_amount>0)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_interface_db`.`interface_import_checkpoint` (
+  `stream_type` VARCHAR(32) NOT NULL,
+  `last_source_id` BIGINT NOT NULL,
+  `updated_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`stream_type`),
+  CONSTRAINT `chk_interface_import_checkpoint_01` CHECK (stream_type IN ('PLATFORM_ORDER','PG_PAYMENT') AND last_source_id >= 0)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 04-core-tables.sql
+CREATE TABLE `bank_core_db`.`core_account` (
+  `account_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `owner_type` VARCHAR(20) NOT NULL,
+  `owner_ref` VARCHAR(64) NOT NULL,
+  `account_number` VARBINARY(512) NOT NULL,
+  `account_number_hmac` BINARY(32) NOT NULL,
+  `balance` DECIMAL(19,0) NOT NULL,
+  `held_balance` DECIMAL(19,0) NOT NULL,
+  `status` VARCHAR(16) NOT NULL,
+  `updated_at` DATETIME(3) NOT NULL,
+  `holder_name` VARCHAR(100) NOT NULL,
+  PRIMARY KEY (`account_id`),
+  UNIQUE KEY `uk_core_account_01` (account_number_hmac),
+  CONSTRAINT `chk_core_account_01` CHECK (held_balance>=0 AND (owner_type='EXTERNAL_CLEARING' OR balance>=held_balance)),
+  CONSTRAINT `chk_core_account_02` CHECK (status IN ('ACTIVE','FROZEN','CLOSED'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_core_db`.`core_deposit` (
+  `deposit_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `external_deposit_id` VARCHAR(100) NOT NULL,
+  `pg_id` VARCHAR(64) NOT NULL,
+  `account_id` BIGINT NOT NULL,
+  `counter_account_id` BIGINT NOT NULL,
+  `amount` DECIMAL(19,0) NOT NULL,
+  `payload_hash` CHAR(64) NOT NULL,
+  `deposit_status` VARCHAR(16) NOT NULL,
+  `reserved_amount` DECIMAL(19,0) NOT NULL DEFAULT 0,
+  `paid_amount` DECIMAL(19,0) NOT NULL DEFAULT 0,
+  `returned_amount` DECIMAL(19,0) NOT NULL DEFAULT 0,
+  `deposited_at` DATETIME(3) NULL,
+  `bank_transaction_ref` VARCHAR(100) NOT NULL,
+  `manifest_message_id` BIGINT NULL,
+  `reconciliation_status` VARCHAR(16) NOT NULL,
+  PRIMARY KEY (`deposit_id`),
+  UNIQUE KEY `uk_core_deposit_01` (bank_transaction_ref),
+  KEY `idx_core_deposit_01` (pg_id,external_deposit_id),
+  CONSTRAINT `chk_core_deposit_01` CHECK (amount>0 AND reserved_amount>=0 AND paid_amount>=0 AND returned_amount>=0 AND reserved_amount+paid_amount+returned_amount<=amount),
+  CONSTRAINT `chk_core_deposit_02` CHECK (account_id<>counter_account_id),
+  CONSTRAINT `chk_core_deposit_03` CHECK (deposit_status<>'SUCCEEDED' OR deposited_at IS NOT NULL),
+  CONSTRAINT `chk_core_deposit_04` CHECK (deposit_status IN ('PENDING','SUCCEEDED','FAILED')),
+  CONSTRAINT `chk_core_deposit_05` CHECK (reconciliation_status IN ('PENDING','MATCHED','MISMATCH')),
+  CONSTRAINT `chk_core_deposit_06` CHECK (reconciliation_status<>'MATCHED' OR deposit_status='SUCCEEDED')
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_core_db`.`core_transfer` (
+  `payout_id` BIGINT NOT NULL,
+  `deposit_id` BIGINT NOT NULL,
+  `from_account_id` BIGINT NOT NULL,
+  `to_account_id` BIGINT NOT NULL,
+  `amount` DECIMAL(19,0) NOT NULL,
+  `payload_hash` CHAR(64) NOT NULL,
+  `status` VARCHAR(16) NOT NULL,
+  `attempt_count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `failure_reason` VARCHAR(500) NULL,
+  `requested_at` DATETIME(3) NOT NULL,
+  `completed_at` DATETIME(3) NULL,
+  PRIMARY KEY (`payout_id`),
+  CONSTRAINT `chk_core_transfer_01` CHECK (amount>0 AND from_account_id<>to_account_id),
+  CONSTRAINT `chk_core_transfer_02` CHECK (status<>'SUCCEEDED' OR completed_at IS NOT NULL),
+  CONSTRAINT `chk_core_transfer_03` CHECK (status IN ('PENDING','SUCCEEDED','FAILED'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_core_db`.`core_refund` (
+  `refund_id` BIGINT NOT NULL,
+  `deposit_id` BIGINT NOT NULL,
+  `from_account_id` BIGINT NOT NULL,
+  `to_account_id` BIGINT NOT NULL,
+  `amount` DECIMAL(19,0) NOT NULL,
+  `payload_hash` CHAR(64) NOT NULL,
+  `status` VARCHAR(16) NOT NULL,
+  `attempt_count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `failure_reason` VARCHAR(500) NULL,
+  `requested_at` DATETIME(3) NOT NULL,
+  `completed_at` DATETIME(3) NULL,
+  `payment_record_id` BIGINT NOT NULL,
+  PRIMARY KEY (`refund_id`),
+  UNIQUE KEY `uk_core_refund_01` (payment_record_id),
+  CONSTRAINT `chk_core_refund_01` CHECK (amount>0 AND from_account_id<>to_account_id),
+  CONSTRAINT `chk_core_refund_02` CHECK (status<>'SUCCEEDED' OR completed_at IS NOT NULL),
+  CONSTRAINT `chk_core_refund_03` CHECK (status IN ('PENDING','SUCCEEDED','FAILED'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE `bank_core_db`.`core_ledger_entry` (
+  `entry_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `deposit_id` BIGINT NULL,
+  `transfer_payout_id` BIGINT NULL,
+  `refund_id` BIGINT NULL,
+  `account_id` BIGINT NOT NULL,
+  `entry_side` VARCHAR(8) NOT NULL,
+  `amount` DECIMAL(19,0) NOT NULL,
+  `balance_after` DECIMAL(19,0) NOT NULL,
+  `occurred_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`entry_id`),
+  UNIQUE KEY `uk_core_ledger_entry_01` (deposit_id,entry_side),
+  UNIQUE KEY `uk_core_ledger_entry_02` (transfer_payout_id,entry_side),
+  UNIQUE KEY `uk_core_ledger_entry_03` (refund_id,entry_side),
+  CONSTRAINT `chk_core_ledger_entry_01` CHECK ((deposit_id IS NOT NULL)+(transfer_payout_id IS NOT NULL)+(refund_id IS NOT NULL)=1),
+  CONSTRAINT `chk_core_ledger_entry_02` CHECK (amount>0),
+  CONSTRAINT `chk_core_ledger_entry_03` CHECK (entry_side IN ('DEBIT','CREDIT'))
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 담당자: 최종관 / 날짜: 2026-12-01
+-- 계정계 요청 키와 거래 ID를 연결해 재전송된 요청이 여러 번 반영되는 일을 막는다.
+-- 지급·반환의 재시도 해시가 비어 있으면 최초 실행 요청이다.
+-- 지급 결과를 요청자와 지급 지시 ID로 조회할 수 있도록 복합 인덱스를 함께 만든다.
+CREATE TABLE bank_core_db.core_deposit_request (
+    actor_hash CHAR(64) NOT NULL,
+    key_hash CHAR(64) NOT NULL,
+    payload_hash CHAR(64) NOT NULL,
+    deposit_id BIGINT NULL,
+    created_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (actor_hash, key_hash),
+    CONSTRAINT fk_core_deposit_request_deposit FOREIGN KEY (deposit_id)
+        REFERENCES bank_core_db.core_deposit(deposit_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE bank_core_db.core_transfer_request (
+    actor_hash CHAR(64) NOT NULL,
+    key_hash CHAR(64) NOT NULL,
+    payout_id BIGINT NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    retry_payload_hash CHAR(64) NULL,
+    PRIMARY KEY (actor_hash, key_hash),
+    KEY idx_core_transfer_request_actor_payout (actor_hash, payout_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+CREATE TABLE bank_core_db.core_refund_request (
+    actor_hash CHAR(64) NOT NULL,
+    key_hash CHAR(64) NOT NULL,
+    refund_id BIGINT NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    retry_payload_hash CHAR(64) NULL,
+    PRIMARY KEY (actor_hash, key_hash),
+    KEY idx_core_refund_request_actor_refund (actor_hash, refund_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 05-foreign-keys.sql
+ALTER TABLE `bank_settlement_db`.`settlement_request`
+  ADD CONSTRAINT `fk_settlement_request_ec800bc4` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`trade_reconciliations`
+  ADD CONSTRAINT `fk_trade_reconciliations_4b497656` FOREIGN KEY (`platform_order_id`)
+  REFERENCES `bank_interface_db`.`interface_platform_order` (`order_record_id`);
+
+ALTER TABLE `bank_settlement_db`.`trade_reconciliations`
+  ADD CONSTRAINT `fk_trade_reconciliations_b016dfb4` FOREIGN KEY (`pg_payment_id`)
+  REFERENCES `bank_interface_db`.`interface_pg_payment` (`payment_record_id`);
+
+ALTER TABLE `bank_settlement_db`.`seller_settlement_items`
+  ADD CONSTRAINT `fk_seller_settlement_items_84c11ca8` FOREIGN KEY (`trade_reconciliation_id`)
+  REFERENCES `bank_settlement_db`.`trade_reconciliations` (`trade_reconciliation_id`);
+
+ALTER TABLE `bank_settlement_db`.`seller_settlement_items`
+  ADD CONSTRAINT `fk_seller_settlement_items_d47cb22f` FOREIGN KEY (`contract_id`)
+  REFERENCES `bank_settlement_db`.`platform_merchant_contract` (`contract_id`);
+
+ALTER TABLE `bank_settlement_db`.`seller_settlement_items`
+  ADD CONSTRAINT `fk_seller_settlement_items_e9fe218d` FOREIGN KEY (`request_id`)
+  REFERENCES `bank_settlement_db`.`settlement_request` (`request_id`);
+
+ALTER TABLE `bank_settlement_db`.`seller_settlement_items`
+  ADD CONSTRAINT `fk_seller_settlement_items_ca4ff41a` FOREIGN KEY (`merchant_id`)
+  REFERENCES `bank_settlement_db`.`merchant` (`merchant_id`);
+
+ALTER TABLE `bank_settlement_db`.`pg_settlement_reconciliations`
+  ADD CONSTRAINT `fk_pg_settlement_reconciliations_2cbfb9ad` FOREIGN KEY (`batch_item_id`)
+  REFERENCES `bank_interface_db`.`interface_pg_batch_item` (`batch_item_id`);
+
+ALTER TABLE `bank_settlement_db`.`pg_settlement_reconciliations`
+  ADD CONSTRAINT `fk_pg_settlement_reconciliations_46252421` FOREIGN KEY (`payment_record_id`)
+  REFERENCES `bank_interface_db`.`interface_pg_payment` (`payment_record_id`);
+
+ALTER TABLE `bank_settlement_db`.`pg_deposit_reconciliations`
+  ADD CONSTRAINT `fk_pg_deposit_reconciliations_5a2de899` FOREIGN KEY (`batch_record_id`)
+  REFERENCES `bank_interface_db`.`interface_pg_batch` (`batch_record_id`);
+
+ALTER TABLE `bank_settlement_db`.`pg_deposit_reconciliations`
+  ADD CONSTRAINT `fk_pg_deposit_reconciliations_7f2f7eb6` FOREIGN KEY (`deposit_id`)
+  REFERENCES `bank_core_db`.`core_deposit` (`deposit_id`);
+
+ALTER TABLE `bank_settlement_db`.`payout_checks`
+  ADD CONSTRAINT `fk_payout_checks_ec800bc4` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`payout_checks`
+  ADD CONSTRAINT `fk_payout_checks_b251ba9f` FOREIGN KEY (`seller_id`)
+  REFERENCES `bank_settlement_db`.`merchant` (`merchant_id`);
+
+ALTER TABLE `bank_settlement_db`.`payout_checks`
+  ADD CONSTRAINT `fk_payout_checks_d3f146b4` FOREIGN KEY (`seller_settlement_item_id`)
+  REFERENCES `bank_settlement_db`.`seller_settlement_items` (`seller_settlement_item_id`);
+
+ALTER TABLE `bank_settlement_db`.`payout_checks`
+  ADD CONSTRAINT `fk_payout_checks_cb0d020b` FOREIGN KEY (`platform_id`, `seller_id`)
+  REFERENCES `bank_settlement_db`.`merchant` (`platform_id`, `merchant_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_payout_instruction`
+  ADD CONSTRAINT `fk_settlement_payout_instruction_d3f146b4` FOREIGN KEY (`seller_settlement_item_id`)
+  REFERENCES `bank_settlement_db`.`seller_settlement_items` (`seller_settlement_item_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_payout_instruction`
+  ADD CONSTRAINT `fk_settlement_payout_instruction_7f2f7eb6` FOREIGN KEY (`deposit_id`)
+  REFERENCES `bank_core_db`.`core_deposit` (`deposit_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_payout_instruction`
+  ADD CONSTRAINT `fk_settlement_payout_instruction_3283e6e3` FOREIGN KEY (`settlement_account_id`)
+  REFERENCES `bank_settlement_db`.`settlement_account` (`account_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_payout_instruction`
+  ADD CONSTRAINT `fk_settlement_payout_instruction_9116d44c` FOREIGN KEY (`from_account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_payout_instruction`
+  ADD CONSTRAINT `fk_settlement_payout_instruction_7d73d3a1` FOREIGN KEY (`to_account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_refund`
+  ADD CONSTRAINT `fk_settlement_refund_46252421` FOREIGN KEY (`payment_record_id`)
+  REFERENCES `bank_interface_db`.`interface_pg_payment` (`payment_record_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_refund`
+  ADD CONSTRAINT `fk_settlement_refund_6dd4b6a3` FOREIGN KEY (`order_record_id`)
+  REFERENCES `bank_interface_db`.`interface_platform_order` (`order_record_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_refund`
+  ADD CONSTRAINT `fk_settlement_refund_7b2f3408` FOREIGN KEY (`platform_message_id`)
+  REFERENCES `bank_interface_db`.`interface_message` (`message_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_refund`
+  ADD CONSTRAINT `fk_settlement_refund_ca43b61b` FOREIGN KEY (`pg_message_id`)
+  REFERENCES `bank_interface_db`.`interface_message` (`message_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_refund`
+  ADD CONSTRAINT `fk_settlement_refund_fb105b66` FOREIGN KEY (`pg_result_message_id`)
+  REFERENCES `bank_interface_db`.`interface_message` (`message_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_event`
+  ADD CONSTRAINT `fk_settlement_event_086d1c78` FOREIGN KEY (`actor_id`)
+  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform`
+  ADD CONSTRAINT `fk_platform_7137144e` FOREIGN KEY (`industry_id`)
+  REFERENCES `bank_settlement_db`.`industry` (`industry_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform`
+  ADD CONSTRAINT `fk_platform_3283e6e3` FOREIGN KEY (`settlement_account_id`)
+  REFERENCES `bank_settlement_db`.`settlement_account` (`account_id`);
+
+ALTER TABLE `bank_settlement_db`.`industry_template`
+  ADD CONSTRAINT `fk_industry_template_industry` FOREIGN KEY (`industry_id`)
+  REFERENCES `bank_settlement_db`.`industry` (`industry_id`);
+
+ALTER TABLE `bank_settlement_db`.`industry_template`
+  ADD CONSTRAINT `fk_industry_template_approved_by` FOREIGN KEY (`approved_by`)
+  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_template`
+  ADD CONSTRAINT `fk_platform_template_platform` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_template`
+  ADD CONSTRAINT `fk_platform_template_industry_template` FOREIGN KEY (`industry_template_id`)
+  REFERENCES `bank_settlement_db`.`industry_template` (`template_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_template`
+  ADD CONSTRAINT `fk_platform_template_approved_by` FOREIGN KEY (`approved_by`)
+  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
+
+ALTER TABLE `bank_settlement_db`.`merchant`
+  ADD CONSTRAINT `fk_merchant_ec800bc4` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`merchant`
+  ADD CONSTRAINT `fk_merchant_3283e6e3` FOREIGN KEY (`settlement_account_id`)
+  REFERENCES `bank_settlement_db`.`settlement_account` (`account_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_account`
+  ADD CONSTRAINT `fk_settlement_account_ec800bc4` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_account`
+  ADD CONSTRAINT `fk_settlement_account_ca4ff41a` FOREIGN KEY (`merchant_id`)
+  REFERENCES `bank_settlement_db`.`merchant` (`merchant_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_account`
+  ADD CONSTRAINT `fk_settlement_account_73c04576` FOREIGN KEY (`core_account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
+  ADD CONSTRAINT `fk_platform_merchant_contract_ec800bc4` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
+  ADD CONSTRAINT `fk_platform_merchant_contract_platform_template` FOREIGN KEY (`platform_id`, `platform_template_id`)
+  REFERENCES `bank_settlement_db`.`platform_template` (`platform_id`, `platform_template_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
+  ADD CONSTRAINT `fk_platform_merchant_contract_4788a9f7` FOREIGN KEY (`reviewed_by`)
+  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
+  ADD CONSTRAINT `fk_platform_merchant_contract_ca4ff41a` FOREIGN KEY (`merchant_id`)
+  REFERENCES `bank_settlement_db`.`merchant` (`merchant_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_merchant_contract`
+  ADD CONSTRAINT `fk_platform_merchant_contract_c2771c7c` FOREIGN KEY (`platform_id`, `merchant_id`)
+  REFERENCES `bank_settlement_db`.`merchant` (`platform_id`, `merchant_id`);
+
+ALTER TABLE `bank_analytics_db`.`analytics_settlement`
+  ADD CONSTRAINT `fk_analytics_settlement_0fd05a83` FOREIGN KEY (`payment_record_id`)
+  REFERENCES `bank_analytics_db`.`analytics_payment` (`payment_record_id`);
+
+ALTER TABLE `bank_interface_db`.`interface_platform`
+  ADD CONSTRAINT `fk_interface_platform_ec800bc4` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_interface_db`.`interface_platform`
+  ADD CONSTRAINT `fk_interface_platform_fce4a766` FOREIGN KEY (`fund_account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_interface_db`.`interface_platform_order`
+  ADD CONSTRAINT `fk_interface_platform_order_c68481c9` FOREIGN KEY (`source_message_id`)
+  REFERENCES `bank_interface_db`.`interface_message` (`message_id`);
+
+ALTER TABLE `bank_interface_db`.`interface_pg_payment`
+  ADD CONSTRAINT `fk_interface_pg_payment_c68481c9` FOREIGN KEY (`source_message_id`)
+  REFERENCES `bank_interface_db`.`interface_message` (`message_id`);
+
+ALTER TABLE `bank_interface_db`.`interface_pg_payment`
+  ADD CONSTRAINT `fk_interface_pg_payment_7f2f7eb6` FOREIGN KEY (`deposit_id`)
+  REFERENCES `bank_core_db`.`core_deposit` (`deposit_id`);
+
+ALTER TABLE `bank_interface_db`.`interface_pg_batch`
+  ADD CONSTRAINT `fk_interface_pg_batch_f5a918c7` FOREIGN KEY (`message_id`)
+  REFERENCES `bank_interface_db`.`interface_message` (`message_id`);
+
+ALTER TABLE `bank_interface_db`.`interface_pg_batch_item`
+  ADD CONSTRAINT `fk_interface_pg_batch_item_5a2de899` FOREIGN KEY (`batch_record_id`)
+  REFERENCES `bank_interface_db`.`interface_pg_batch` (`batch_record_id`);
+
+ALTER TABLE `bank_core_db`.`core_deposit`
+  ADD CONSTRAINT `fk_core_deposit_0032efa3` FOREIGN KEY (`account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_core_db`.`core_deposit`
+  ADD CONSTRAINT `fk_core_deposit_c98271d7` FOREIGN KEY (`counter_account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_core_db`.`core_deposit`
+  ADD CONSTRAINT `fk_core_deposit_fbad82e3` FOREIGN KEY (`manifest_message_id`)
+  REFERENCES `bank_interface_db`.`interface_message` (`message_id`);
+
+ALTER TABLE `bank_core_db`.`core_transfer`
+  ADD CONSTRAINT `fk_core_transfer_3c951640` FOREIGN KEY (`payout_id`)
+  REFERENCES `bank_settlement_db`.`settlement_payout_instruction` (`payout_id`);
+
+ALTER TABLE `bank_core_db`.`core_transfer`
+  ADD CONSTRAINT `fk_core_transfer_7f2f7eb6` FOREIGN KEY (`deposit_id`)
+  REFERENCES `bank_core_db`.`core_deposit` (`deposit_id`);
+
+ALTER TABLE `bank_core_db`.`core_transfer`
+  ADD CONSTRAINT `fk_core_transfer_9116d44c` FOREIGN KEY (`from_account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_core_db`.`core_transfer`
+  ADD CONSTRAINT `fk_core_transfer_7d73d3a1` FOREIGN KEY (`to_account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_core_db`.`core_refund`
+  ADD CONSTRAINT `fk_core_refund_9694dc33` FOREIGN KEY (`refund_id`)
+  REFERENCES `bank_settlement_db`.`settlement_refund` (`refund_id`);
+
+ALTER TABLE `bank_core_db`.`core_refund`
+  ADD CONSTRAINT `fk_core_refund_7f2f7eb6` FOREIGN KEY (`deposit_id`)
+  REFERENCES `bank_core_db`.`core_deposit` (`deposit_id`);
+
+ALTER TABLE `bank_core_db`.`core_refund`
+  ADD CONSTRAINT `fk_core_refund_9116d44c` FOREIGN KEY (`from_account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_core_db`.`core_refund`
+  ADD CONSTRAINT `fk_core_refund_7d73d3a1` FOREIGN KEY (`to_account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_core_db`.`core_refund`
+  ADD CONSTRAINT `fk_core_refund_46252421` FOREIGN KEY (`payment_record_id`)
+  REFERENCES `bank_interface_db`.`interface_pg_payment` (`payment_record_id`);
+
+ALTER TABLE `bank_core_db`.`core_ledger_entry`
+  ADD CONSTRAINT `fk_core_ledger_entry_7f2f7eb6` FOREIGN KEY (`deposit_id`)
+  REFERENCES `bank_core_db`.`core_deposit` (`deposit_id`);
+
+ALTER TABLE `bank_core_db`.`core_ledger_entry`
+  ADD CONSTRAINT `fk_core_ledger_entry_d669f0ca` FOREIGN KEY (`transfer_payout_id`)
+  REFERENCES `bank_core_db`.`core_transfer` (`payout_id`);
+
+ALTER TABLE `bank_core_db`.`core_ledger_entry`
+  ADD CONSTRAINT `fk_core_ledger_entry_0c700ef3` FOREIGN KEY (`refund_id`)
+  REFERENCES `bank_core_db`.`core_refund` (`refund_id`);
+
+ALTER TABLE `bank_core_db`.`core_ledger_entry`
+  ADD CONSTRAINT `fk_core_ledger_entry_0032efa3` FOREIGN KEY (`account_id`)
+  REFERENCES `bank_core_db`.`core_account` (`account_id`);
+
+ALTER TABLE `bank_settlement_db`.`user_account`
+  ADD CONSTRAINT `fk_user_account_platform` FOREIGN KEY (`platform_id`)
+  REFERENCES `bank_settlement_db`.`platform` (`platform_id`);
+
+ALTER TABLE `bank_settlement_db`.`user_account`
+  ADD CONSTRAINT `fk_user_account_merchant` FOREIGN KEY (`merchant_id`)
+  REFERENCES `bank_settlement_db`.`merchant` (`merchant_id`);
+
+
+
+-- 개발용 가상 마스터 | 6개 업종·12개 플랫폼·36개 입점사 목록 유지.
+-- 실제 정산 정책/원천 데이터는 AIR/PHM 4개 플랫폼에 집중한다.
+-- 적재 순서: 02 마스터 → 04 기존 법령 → 05 템플릿 → 06 입점사별 계약.
+-- 암호화 계좌·계좌 검색 해시·로그인 해시는 기존 값을 보존한다.
+-- 대외계의 기존 일정 필드는 NULL이며 계약 settlement_cycle만 계산에 사용한다.
+SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
+SET time_zone = '+00:00';
+USE `bank_settlement_db`;
+START TRANSACTION;
+INSERT INTO `bank_settlement_db`.`industry` (`industry_id`, `industry_code`, `industry_name`, `is_active`) VALUES
+(1, 'AIR', '항공', 1),
+(2, 'PHM', '의약품', 1),
+(3, 'ACC', '숙박', 1),
+(4, 'PRF', '문화·공연', 1),
+(5, 'TRV', '여행', 1),
+(6, 'DLV', '배달', 1);
+INSERT INTO `bank_core_db`.`core_account` (`account_id`, `owner_type`, `owner_ref`, `account_number`, `account_number_hmac`, `balance`, `held_balance`, `status`, `updated_at`, `holder_name`) VALUES
+(1, 'FUND', '1001', UNHEX('F06DF03976BAB6B24E588ACBA50368F701130053FD19934C9D9FB031E8B2D686FC89B678856A860B16'), UNHEX('B831F502943EC9202D5D13FB155CA59ABE75FAB297CB1B1BAD51E43A4C145647'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리항공'),
+(2, 'PLATFORM', '1001', UNHEX('8FC60DAE94E7D58B8E859C35652D32BBCE27CD6B98E2CE657FCE08AAA927C23DC625C1C10D3F5122BF293FA92E'), UNHEX('0D19491CC5C859535BB4BEAFF1EA68A9F834BCC542F17AB5E972E0F6DA0C5748'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리항공'),
+(3, 'MERCHANT', '10001', UNHEX('6BC7B05E44F66BC85A5E71F9B691AD584F8CA9FCE19FD1F221675C84C0255C693D0B2EF16C48AA51D37DFA8B15A4'), UNHEX('E5E5E2C8F9ED9B3366D6A7FE89203EFB432621666944AF3C58FAC555B662AA2F'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리스카이항공'),
+(4, 'MERCHANT', '10002', UNHEX('AAFAE9E4E99DAA79368C5BF76072E58048FE92D295EC9E0CD497051CC008A8FD517EE3967194A8C3E125A10AA716'), UNHEX('E273D02535BAB7F150EA0B7949DEA801BA96543912864BB8C94984D8164C4881'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리블루항공'),
+(5, 'MERCHANT', '10003', UNHEX('7589A5E71871D40A49BCF34EA1DF0A94D7E1880F8AF006F68C98FD433EA6494C1C2FC528D12F692F874B43AD6802'), UNHEX('168AAB887DA75B282CAE7CDB3E299F04BB2040CC78F730DE26EF684C357136BF'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리윈드항공'),
+(6, 'FUND', '1002', UNHEX('0B599F7C201FBDA42103425CB722FFDFD886BF034DCD62E1803424240659D18CD18068C1281CDD4F4D'), UNHEX('55DD52116A09EC977549DD0817D94AE508095FE6B685796DCD695FC90A77F085'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '하늘투어'),
+(7, 'PLATFORM', '1002', UNHEX('195D948A4FEFEF7D603A3C4F8FEC09EB868D789D796961D72FC349CDCC1EA53FA2FD84714CEB0ED2984C1FB9D7'), UNHEX('9C7091587B69928565782BDE40F9169892BB7E6AA84CE6B03E43215928FFC787'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '하늘투어'),
+(8, 'MERCHANT', '10004', UNHEX('E2700A13FB6171AFD6DFC41A192619717778312245A0117791DC99BEC2D037BD1AAEA322A07621D15F5334D6851F'), UNHEX('E439E165988F890E1200881AE86629A4D5DCCBFC3640280A0ADF11CF771AAA6D'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '하늘스타항공'),
+(9, 'MERCHANT', '10005', UNHEX('9EAC5D20C8044489EF8F4890C682E8011D5981171753CEE9E8976ECD3F536028DD74918DE53AC99FD97FDE71C968'), UNHEX('AD75845F553D44D5B08AECEEC4C784D325B69675417D4DAA0F031140D5D4FEC1'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '하늘웨이항공'),
+(10, 'MERCHANT', '10006', UNHEX('5DA62AF6755FB598E7D997219DF0BD6D9F7485C17A615C49C43C6AAE6BC6EFB84BED006E9B28DD4D92142BF1CEB0'), UNHEX('915535355E6F86360F6413F44D473109C1591376C77AB26327BE192FC3AE6B6E'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '하늘플라이항공'),
+(11, 'FUND', '1003', UNHEX('A7E904711B9CC59AD6BC94A44C75744FCEC9CF807353281938AD281EB94ADDAB94B36CAFAC9B5645F2'), UNHEX('EA5371EC0240F8625BFFAD77615B052703A259868336F7F9BAB6D4EB393EE83C'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리메디'),
+(12, 'PLATFORM', '1003', UNHEX('B53E1FA3D2399C1462A78934A7C707B3E90094A45E8700AEE26392FA96D75AA50E26ABA65C3C9554247530C76F'), UNHEX('C33B08E45F555FB5A762BE8941F9094FDD783E1014C9E09BF54E36829C48A7F9'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리메디'),
+(13, 'MERCHANT', '10007', UNHEX('CD4FFE5112752B8C4BA525716404BD7E08ADA1C867282169AA1C5814365981732409DF230ABF9D0539AE49EAF1EB'), UNHEX('C779691A55E06D5CF06E22F74234551F32B94FE4A960230C064854925DE3878A'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리제약'),
+(14, 'MERCHANT', '10008', UNHEX('A4F9AFD7F6FF3839B120A626E5C5AE7FC4642FC4D125E695A380BC789041528A8584FE2D87CEFDBF9EBB65B6C850'), UNHEX('2E159E3C05793C28F079B2CBE71A4E401D7E06D15C468EDE1FD5FF12807DEAD8'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리팜'),
+(15, 'MERCHANT', '10009', UNHEX('3A740FDCB2169C3946D2E3168736F5D41AA57080C76F2A64923206EFD9578C66A099A34D93667E70D88B16C69F85'), UNHEX('3E793F5D05C977881BF0768D59947A7BEEF793C805C68435C68184E3F7C9D1ED'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리의약유통'),
+(16, 'FUND', '1004', UNHEX('750374612B23978EAD46E85566669575A8E3F1327835ADD83C98F5EF451B0B66043FB80CE7C9AE5048'), UNHEX('D5D6C99E9450FB10E9E58ADAE7288F976039D3680D34CFD18B7EDE48950F4ED9'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '메디링크'),
+(17, 'PLATFORM', '1004', UNHEX('765AB4B5BD8BE029E1B97E7E168253E76C190F4F5727B1F2A51CF121F9CBA3C9EF8EF917FD9BF4F07EC4C50DEF'), UNHEX('CFD80DE5C4487538F1B1E2052930356A82F63824313486B8B81616F8F9A319CB'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '메디링크'),
+(18, 'MERCHANT', '10010', UNHEX('20DD0BDF371F70CB569967F1C8AD67BE4C52A12E985B1483C07D02C9AA008B8D697EF296A053EF27AF012548A3F5'), UNHEX('843FD33DA2DD0F6FC1F12A9AC12BFC46A0E51F09E640F42FCBFC0D9030AB2AEA'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '링크제약'),
+(19, 'MERCHANT', '10011', UNHEX('AACD7A26D911733383832375849364E564D861E4661999F30E795F44A54196846DEE40A4D88618077A1DCFE8A21D'), UNHEX('67E5484260968141D26D9C1ECC49B230105371328151C30EA43ED6EC9B4E844C'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '링크팜'),
+(20, 'MERCHANT', '10012', UNHEX('2AEA56241B49CF21B27E327BDE94D4730B17D4B64BD525815A5373628279E00DA0A9ACD3C58CFC20E843A98F14A0'), UNHEX('EC7F14F16D0F4DE9B29C9229EB80F3B11FABF21F2BF4313103D73452BF6E2F2C'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '링크의약유통'),
+(21, 'FUND', '1005', UNHEX('96D9130284BD1632012EC54986B8DECAAD4DA4CA5824844F1FA3CC06CFA04CF3D7A5E085571BACF573'), UNHEX('284BE5CBB6A5B90322B4392D7B6C598098B594CE4CDFF9C7BCFD50C35D2028F1'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리스테이'),
+(22, 'PLATFORM', '1005', UNHEX('CD7DF49E8AFF830AF5DF82FFDFDDB5FEE430C13DC5CFDB7ED783B8243F9305A7C47EC889580C960E73B42412E8'), UNHEX('8516ABED54950F1601C31118D50E9970731E34C14FD9C16D99C97263C789FD77'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리스테이'),
+(23, 'MERCHANT', '10013', UNHEX('03D37FDEDDF579F9D2E693F40C5E170254C058896A70C9FBFCFD13DDDDD532242206AC158ADDFC3246B3F12029E1'), UNHEX('30FF2164ABD42A95FB9C4FAD35BA80B5C8704EA9B95F775154D698F445D2DB05'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리호텔'),
+(24, 'MERCHANT', '10014', UNHEX('48C1CEA135D8511FB37E003AEBA2DE40CB43C8B44C71C3CF76E7DD72950579262436875F82AAF2E8D65DAB715A40'), UNHEX('F0F59E5A8DB2ACEB5A3F40B35F450B5724733D451D22A9FD224DCD0AE37D312A'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리리조트'),
+(25, 'MERCHANT', '10015', UNHEX('2C46B3DE9509E12EA6ABD7F4D5C2EEC177985455E874001F6B468D73D0EA56A084F13C7694360FB8FFC88712E9C9'), UNHEX('EFEB3551A540F6B0BBCB2EAA648F4FD1E6672802C42A2E01CA8158EC5A7130CA'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리펜션'),
+(26, 'FUND', '1006', UNHEX('1854E1030F6379E77C6060BF1675753072250EE0E01379B5EF8FCDB950EAEB24C2E3801357449DA6D7'), UNHEX('9AF9429C10E1BEA0DCCA3358CAF7B83400619C393D97540363790D4214AE78FA'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '스테이온'),
+(27, 'PLATFORM', '1006', UNHEX('26FE8991D8AE80FAC4E8E57AADC767A6025276E12FD23568297CCF3B1ACDE9EC49DBFB2BF054208D396F337BD7'), UNHEX('7C33BC7BC29204E17A44ABF34950A69FE50E881FE20F7996653C3FAB2B65BB75'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '스테이온'),
+(28, 'MERCHANT', '10016', UNHEX('DE459569A6192A96775D242D33A36B1476DAB55ACF9D78531C4D583E65655A18BECC738E33623D98131B00C48337'), UNHEX('B13F9EECFCD91D6DA2663F1D14AA8D283A14A15878887CD4AAEEC04F66980D9C'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온스테이호텔'),
+(29, 'MERCHANT', '10017', UNHEX('A088EC2E94A27CC9D89B966DB357DB3AEFE8D5694FA6156210D25F6738790D9D2418B77E1B8C2DD3B86C48BF461B'), UNHEX('3899AC4599F0A9B85C37E2FCC10CF04A35B1EAF88A88C814D4AAA13005B9BC2F'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온스테이리조트'),
+(30, 'MERCHANT', '10018', UNHEX('C1D6CF33AC5B87C9683D713FF07448E528AE99FB391FC5474CA89010CBAD70B1779025E151527D7AFB48C2504E52'), UNHEX('3DF6031EBA05A9801057DA693CDC0EB1D7EF0760BBE4A6A297EE3F8720FE6445'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온스테이펜션'),
+(31, 'FUND', '1007', UNHEX('C6B597AF677A784705E836B7D0522F1B1157FD4C95516D19C4DC0A5AEAE1A3A99ADE695896DB4BC4BF'), UNHEX('F84BD8EC62446C30CF6EF6F5C14B1ADBEF13AFE7D07EEA9184E1B9EAE49A5B47'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리티켓'),
+(32, 'PLATFORM', '1007', UNHEX('54EFA1127E1F9E7EBA9202EE659999FAEF5B42E86A87CA5EA8B193D6AD280CD9C80463810E846F1C400D1CC7C7'), UNHEX('D298C750D8029B8D683F769FCA5BC9E728F458E17177DD0037D3C66FFEB385A9'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리티켓'),
+(33, 'MERCHANT', '10019', UNHEX('01FD1D737E74534761322DE677715E164FECBE7E526481038A3497B631B2F0A5CB77596CFB1D08415910C4F26EF1'), UNHEX('A85E2406B8C610D4C22246621F17EA7B829B57C4869E3326D8CBF224315892E9'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리공연기획'),
+(34, 'MERCHANT', '10020', UNHEX('4694FFD872D696D0A352EEC1C556B52849F64D05814E5631F889C0626091D837BE8FDFFCC5CC59E6264A22A5C0F7'), UNHEX('0DC0F792519C1F48780DC34F5B84AE387269543156A767385A19CD360EDD6A5F'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리뮤지컬'),
+(35, 'MERCHANT', '10021', UNHEX('4A3651007A78F1421C63B04439AF2CC884221EDE14CBD3E49D5FE03E24F851ECA627478507D6ACB66A7455D41466'), UNHEX('E7C4D880E11BF65BE9018E0E773EAF8EEBAEDB158D597EFEAD5BAEEF1C67D394'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리전시기획'),
+(36, 'FUND', '1008', UNHEX('97485A979D8127BDAEFEF86C6E3CF24048A6982892B04FA35ADA225EA2488557E4FEC1B86FE3BDE162'), UNHEX('8408B7F1EE3322B0F4CB5B9D1AD20FD3CCAB0D3F97975D4831E99726D5AF0859'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '티켓온'),
+(37, 'PLATFORM', '1008', UNHEX('093DF6D0251C91F1BD0C10B64A65207767DE77AE538E7E43F3CD3BC647E9E80155F13C4CDE38EE83FD6DAD2F18'), UNHEX('2306C7457A580DE504912BE2596FBB7A277E545C98BA22015F569FCF61339576'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '티켓온'),
+(38, 'MERCHANT', '10022', UNHEX('52DF92551FFBC8287E3718B3490C0B1EF4360FD4B98AB34193C90D38D508638FFB36E4A63DC9271393F6B896FBBF'), UNHEX('6E308C9958097E665FD67E4BE57AA20CD54E9F05227725BEAC4E8980164E8306'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온스테이지'),
+(39, 'MERCHANT', '10023', UNHEX('DC9C02AA10185A1C611D37B1BB3E4D5D68D889EC976E2971FA2006FFCBF98EF9C88DCA705AFEB857541936BD1B7D'), UNHEX('EE2AEC4FB17CF0F4B5829502813E41B0C624EE769C70A28B3584E05B107D036E'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온콘서트'),
+(40, 'MERCHANT', '10024', UNHEX('A742E45E699E1C3A311DEB7655B217D7C4A6975DDF16C26ACC459491240754CFF8ED276EC4FF13F204B36B3C1D7A'), UNHEX('9047AB2757759D3063F4E60AFC4ECBDF07AE5A12A9115F8AB49C0CDA9B68D847'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온아트'),
+(41, 'FUND', '1009', UNHEX('345DFA4B14E66841D9752DD78672522D131607574B5229C35A893F2A7DACECA4CC4FCA9E5A4261DF07'), UNHEX('70FBBBC75EC18D60A830077D17A07347927D9DD971403AD4095B3D5C2905A1C0'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리트립'),
+(42, 'PLATFORM', '1009', UNHEX('D42FE03941277CBD96A5D67FB98760862021B0DEA8E2D5DF48567D7FB265D93F64374757DD02961F54553AE238'), UNHEX('EF72295B363125429E6C252E3159D131632FFB11A00490A0A9A463BD910E20F8'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리트립'),
+(43, 'MERCHANT', '10025', UNHEX('78AD0D18E5B6DDBE1C8D63391F37A82448D48EE386F81FB2164BC812EE61D1FCAD7DDCC4234557B41DF44F69CEAA'), UNHEX('14669E2C7D8F160F6C59088A917674D5AC658CB84570C5FD165482D0CC171DC2'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리여행사'),
+(44, 'MERCHANT', '10026', UNHEX('B358A56B9C952596A00E0C96E60FBB320819A4A08EB3CFDC9D5D5FE9028A0EAAD1A26F4B665D21BB8E3622048427'), UNHEX('104D12A15BFCEE6EDE3E844CB6083FCF032008C835F1D8788A35C08F2FACA88F'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리투어'),
+(45, 'MERCHANT', '10027', UNHEX('B4301FDE373C0BD70CBD05A3D44CCE468E5FD2F0E961E895581995D9C56D9CC1707DCED426A5B1FBFEBF5FCD1D46'), UNHEX('FFDF2514BC8012755E481AC92578616BA489F5E4709E8BAD7B483A9D28CC4EF9'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리트래블'),
+(46, 'FUND', '1010', UNHEX('EDA10422CA0AEE0A858BCBA56D984ED4BB45186B55A1FC6307699533706467D6FB27C83755F5ED0D3B'), UNHEX('21DB2FEE5B0E4D8ED0EF6C8E72505CC45041116682B7420AF58805B56594226C'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '트립온'),
+(47, 'PLATFORM', '1010', UNHEX('E764FA347AB0B59D89F6620287908566A136EBC246F1260A51EB3015FEF5A68780AC0B26C36D401F84B2C02E4F'), UNHEX('88CEA1823B4B8C145A066DE172C8D8B06483BE7E3FC37290AD63DFF73E2E952A'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '트립온'),
+(48, 'MERCHANT', '10028', UNHEX('59189B96275E2B3BA8561ACC9F9797813B5034E1F8384675FAD6374521861327077BD046EB458134CCA755A65808'), UNHEX('22FDFA631589158C318DA9ED3F6942832800E81BD09FCCF6DD7C866B74D77B90'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온여행사'),
+(49, 'MERCHANT', '10029', UNHEX('FC9B13F3E95838EA829ED40A245284DCED06C77879FF329DC6F7EFF8D157DE41DFD7E1D9CF956AC631373BB2A0AA'), UNHEX('BE0D6E3B5B9C46EB7310EFBF10DBE77F7A63D05B6138F88B15B32D90E9AAFAF7'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온투어'),
+(50, 'MERCHANT', '10030', UNHEX('AFB657574FB7F247CEA72D46D5BE3FFDCDFBC8C110400C2E8D25C9258A1E39B1718DCA4B110FF5CCA4AE229473BB'), UNHEX('D00D3612FFF5A59DFB0EB0744F55561398A4F96666B183D2A35B32A5EE128E23'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온트래블'),
+(51, 'FUND', '1011', UNHEX('E6DAA8E835F4195E77230835EB622F1E2E78C77DCB37BEDA6E6F8068A73F2EEA1F057A1DC1340FB283'), UNHEX('230EF50C26E4FFBEACED7DFDFC7FC621D578C98ED50839D9ADC1CB6CA4BDD809'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리배달'),
+(52, 'PLATFORM', '1011', UNHEX('D55E5F7CABD0262D9E67888ABF8EDCE293C9CFB4BC8EC09C1CF7BE8F346A99B5FB24BF028925C80CD1870467C7'), UNHEX('896CE5035E57CF91CC0057C415CA02D443EFD8475A5BFEDAC4474CE8BD197980'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리배달'),
+(53, 'MERCHANT', '10031', UNHEX('C916C66E3A149322F2D54B13DE36680FCBC54631F34D517976A3F81E5B79C11B972D1D1E280E08BB1BAF5F0463DA'), UNHEX('742EE60D030D7350556E1EAEB077490C44F0B02BD822506CCE0BD1E5B57296A6'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리치킨'),
+(54, 'MERCHANT', '10032', UNHEX('84053A27F2810FDDFA6CEC3363828C94E6466EE286923F6D985336F9E6772215CF81574E916D961001C40D32810D'), UNHEX('1AFB64F76CCF850690CEB9D56640F4C90EF1F3CA8D4B101D676ED48D289AE311'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리피자'),
+(55, 'MERCHANT', '10033', UNHEX('C5B0E7EC52BDA67633E8273AD4A37B87DAED4DFC886AD94F6FDE84D93C1D52CBF50F3C63048A426D895DDA3CCEBF'), UNHEX('DA2877E6B109110585AA24E749B67A4C1314EDF00E3678FC23180789CBF91AD5'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '두리분식'),
+(56, 'FUND', '1012', UNHEX('05A378F16EDCF42A2FE27B8F2D3CDFFEE2CD4A703EC6FE173968D30EAD8D6552E46C7F9D78C773866B'), UNHEX('A7B7FFBDEE7A6882F6D31278CBE5350D95B25DACBF08BAB050722CB0CC5293CF'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '배달온'),
+(57, 'PLATFORM', '1012', UNHEX('8548865045A3773D02F3C37B18A2F9C1728992B09987039E1CCAF3B92FC102F3912D85AE5C00D99FECBC4D9502'), UNHEX('B8F117325B21CFF7E71C47EF7C6BE7D45AE4DBC812656479D560F949DBCEDD6C'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '배달온'),
+(58, 'MERCHANT', '10034', UNHEX('B0724152DDE3873448F6737F6469C20E3898376C767E950CF26D9C9DF372CB2775777FF446B2CAD44EB15C00A070'), UNHEX('D247836B120D1CCCAE136CADC95DE1F4630787FD3A6ED19B8AF9BB7B7A19AFAC'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온치킨'),
+(59, 'MERCHANT', '10035', UNHEX('6444FDC7621342964AB56B9BBEF25A6D3F6428B4A2640EE964F2927E6329D4AE491169DC80F0C7D244E13A902FAE'), UNHEX('95B8E2C74E5C5378E2E07A49BBB162606CD9FBC9993B7E163D6CAD7F1F942F59'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온피자'),
+(60, 'MERCHANT', '10036', UNHEX('1FDE0CFEA0D3B2C09A11800367CD43C03515B6A09DBBD8415FD7444A1AEF46082F7C9E976736C2C19D36233737E9'), UNHEX('98881B704306E6321C59B923B4225F9CBCA3613B0955AD05295A2342FB688C5B'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', '온분식'),
+(61, 'PG_RETURN', 'PG-001', UNHEX('593BDC05E822523D2211B5F818C71C7E702FBB34CF28B22324EDF32BE597EA2E79535FD49DA49A33AB5B0FCD'), UNHEX('E62E839B919E5D0A9BC3F4D3BDB012D6CA17819A0A753B69124267F649ECE7D1'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', 'PG-001'),
+(62, 'PG_RETURN', 'PG-002', UNHEX('783A4ABF2FBA5ED958A58590A268234A0FB212297C6BA8390E7E59DB667C175997163DF56280ADDDFBE54222'), UNHEX('64E17C468281E52F17E815EDBC4F078963D99448ED0F31B6CC9875D3B686331D'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', 'PG-002'),
+(63, 'EXTERNAL_CLEARING', 'EXTERNAL_CLEARING', UNHEX('3978B88A44EB3E8494D8DEAF339280206DAD040960212D41C4705B17AD2032EEE0BC1CDE0FAEAD7C874CBB2B'), UNHEX('618583AB7E5E76CE4D4F5DF7BC475C79F3EDF4AA90C5718692DE017B9A431B19'), 0, 0, 'ACTIVE', '2026-01-01 00:00:00.000', 'EXTERNAL_CLEARING');
+INSERT INTO `bank_settlement_db`.`platform` (`platform_id`, `platform_code`, `platform_name`, `industry_id`, `settlement_account_id`, `status`, `created_at`) VALUES
+(1001, 'PLT-AIR-001', '두리항공', 1, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1002, 'PLT-AIR-002', '하늘투어', 1, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1003, 'PLT-PHM-001', '두리메디', 2, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1004, 'PLT-PHM-002', '메디링크', 2, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1005, 'PLT-ACC-001', '두리스테이', 3, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1006, 'PLT-ACC-002', '스테이온', 3, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1007, 'PLT-PRF-001', '두리티켓', 4, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1008, 'PLT-PRF-002', '티켓온', 4, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1009, 'PLT-TRV-001', '두리트립', 5, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1010, 'PLT-TRV-002', '트립온', 5, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1011, 'PLT-DLV-001', '두리배달', 6, NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(1012, 'PLT-DLV-002', '배달온', 6, NULL, 'DRAFT', '2026-01-01 00:00:00.000');
+INSERT INTO `bank_settlement_db`.`merchant` (`merchant_id`, `platform_id`, `external_merchant_id`, `merchant_code`, `merchant_name`, `settlement_account_id`, `status`, `created_at`) VALUES
+(10001, 1001, 'SEL-AIR-001-001', 'MCT-AIR-001-001', '두리스카이항공', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10002, 1001, 'SEL-AIR-001-002', 'MCT-AIR-001-002', '두리블루항공', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10003, 1001, 'SEL-AIR-001-003', 'MCT-AIR-001-003', '두리윈드항공', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10004, 1002, 'SEL-AIR-002-001', 'MCT-AIR-002-001', '하늘스타항공', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10005, 1002, 'SEL-AIR-002-002', 'MCT-AIR-002-002', '하늘웨이항공', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10006, 1002, 'SEL-AIR-002-003', 'MCT-AIR-002-003', '하늘플라이항공', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10007, 1003, 'SEL-PHM-001-001', 'MCT-PHM-001-001', '두리제약', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10008, 1003, 'SEL-PHM-001-002', 'MCT-PHM-001-002', '두리팜', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10009, 1003, 'SEL-PHM-001-003', 'MCT-PHM-001-003', '두리의약유통', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10010, 1004, 'SEL-PHM-002-001', 'MCT-PHM-002-001', '링크제약', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10011, 1004, 'SEL-PHM-002-002', 'MCT-PHM-002-002', '링크팜', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10012, 1004, 'SEL-PHM-002-003', 'MCT-PHM-002-003', '링크의약유통', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10013, 1005, 'SEL-ACC-001-001', 'MCT-ACC-001-001', '두리호텔', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10014, 1005, 'SEL-ACC-001-002', 'MCT-ACC-001-002', '두리리조트', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10015, 1005, 'SEL-ACC-001-003', 'MCT-ACC-001-003', '두리펜션', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10016, 1006, 'SEL-ACC-002-001', 'MCT-ACC-002-001', '온스테이호텔', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10017, 1006, 'SEL-ACC-002-002', 'MCT-ACC-002-002', '온스테이리조트', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10018, 1006, 'SEL-ACC-002-003', 'MCT-ACC-002-003', '온스테이펜션', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10019, 1007, 'SEL-PRF-001-001', 'MCT-PRF-001-001', '두리공연기획', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10020, 1007, 'SEL-PRF-001-002', 'MCT-PRF-001-002', '두리뮤지컬', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10021, 1007, 'SEL-PRF-001-003', 'MCT-PRF-001-003', '두리전시기획', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10022, 1008, 'SEL-PRF-002-001', 'MCT-PRF-002-001', '온스테이지', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10023, 1008, 'SEL-PRF-002-002', 'MCT-PRF-002-002', '온콘서트', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10024, 1008, 'SEL-PRF-002-003', 'MCT-PRF-002-003', '온아트', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10025, 1009, 'SEL-TRV-001-001', 'MCT-TRV-001-001', '두리여행사', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10026, 1009, 'SEL-TRV-001-002', 'MCT-TRV-001-002', '두리투어', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10027, 1009, 'SEL-TRV-001-003', 'MCT-TRV-001-003', '두리트래블', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10028, 1010, 'SEL-TRV-002-001', 'MCT-TRV-002-001', '온여행사', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10029, 1010, 'SEL-TRV-002-002', 'MCT-TRV-002-002', '온투어', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10030, 1010, 'SEL-TRV-002-003', 'MCT-TRV-002-003', '온트래블', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10031, 1011, 'SEL-DLV-001-001', 'MCT-DLV-001-001', '두리치킨', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10032, 1011, 'SEL-DLV-001-002', 'MCT-DLV-001-002', '두리피자', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10033, 1011, 'SEL-DLV-001-003', 'MCT-DLV-001-003', '두리분식', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10034, 1012, 'SEL-DLV-002-001', 'MCT-DLV-002-001', '온치킨', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10035, 1012, 'SEL-DLV-002-002', 'MCT-DLV-002-002', '온피자', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
+(10036, 1012, 'SEL-DLV-002-003', 'MCT-DLV-002-003', '온분식', NULL, 'DRAFT', '2026-01-01 00:00:00.000');
+INSERT INTO `bank_interface_db`.`interface_platform` (`platform_id`, `pg_id`, `pg_merchant_id`, `fund_account_id`, `payout_delay_days`, `payout_time`, `holiday_dates`, `policy_version`, `status`, `updated_at`, `payout_day_unit`, `weekly_terms`) VALUES
+(1001, 'PG-001', 'MID-AIR-001', 1, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1002, 'PG-002', 'MID-AIR-002', 6, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1003, 'PG-002', 'MID-PHM-001', 11, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1004, 'PG-001', 'MID-PHM-002', 16, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1005, 'PG-001', 'MID-ACC-001', 21, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1006, 'PG-002', 'MID-ACC-002', 26, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1007, 'PG-002', 'MID-PRF-001', 31, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1008, 'PG-001', 'MID-PRF-002', 36, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1009, 'PG-001', 'MID-TRV-001', 41, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1010, 'PG-002', 'MID-TRV-002', 46, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1011, 'PG-002', 'MID-DLV-001', 51, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1012, 'PG-001', 'MID-DLV-002', 56, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL);
+
+-- 기존 모의 계정계 수취계좌를 사전 인증한 초기 등록 데이터. 플랫폼/입점사 상태 및 계약 심사는 변경하지 않음.
+INSERT INTO `bank_settlement_db`.`settlement_account` (`account_id`, `owner_type`, `bank_code`, `bank_name`, `account_number`, `account_holder`, `is_verified`, `status`, `created_at`, `platform_id`, `merchant_id`, `core_account_id`) VALUES
+(1, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('D5F90AD8D54FD59EBAAFBBEBCE2421F8778401AE09CA46B6F4D7505D67783975272472046760262CA1ABBDA334'), '두리항공', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1001, NULL, 2),
+(2, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('DF3D68727994F9C9BD78D36B7FB9FBBE219EB715C743374FF3893C9D982600D50383AB94834C45FEE33DEB5DF31A'), '두리스카이항공', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10001, 3),
+(3, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('5034FD87FA33A4D6ADAA1EE7D60F58B7CC1BDD5E25CC17632927499F58A2F4E075AF5408965FF5CD6DE8875B77B6'), '두리블루항공', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10002, 4),
+(4, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('9593DFA1784008EDA541F05794584751CB79D246A9F5ED782C3B62C142E879514EE2F3147C57E615D6420AE0E8CF'), '두리윈드항공', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10003, 5),
+(5, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('DAFC4D08D7165EDE3740AF7C6D9AF0B7121DBD0A4405D6E64DBBEE5172E61AAA75E5D79DF927A6A73191501D37'), '하늘투어', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1002, NULL, 7),
+(6, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('9E5D9084F703D4ED8B928BD1258397BB39F337101D11C0AAF7D193C51AB53491D39E3A022AA4E0C1900064331690'), '하늘스타항공', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10004, 8),
+(7, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('53A85E4B32972CE18EFE93D82972E3715FC91DE9827FDF865B07CC5CA52487798752FF6E3C882B47D07495BBEF0D'), '하늘웨이항공', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10005, 9),
+(8, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('95BA72BE25C773F3AADAF6FBC0BBFF860648A21C3C40B71B9CEFD9FB2DAA1195EA67CE7707D8EC265A72C45D92C1'), '하늘플라이항공', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10006, 10),
+(9, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('F1466387918D136224C702241321CC0ACB88F58DE63B1A816DE93A18344023006DB1587BB1F827D056C534FD1C'), '두리메디', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1003, NULL, 12),
+(10, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('5D2EEAC55B0131FB28902EC9FA20AD627DA291F74FCAB5207258224B866AFA04767C73857A2E17A513AA746C0FAA'), '두리제약', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10007, 13),
+(11, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('7DD0AFE765A98107873736D8D875C8803AF3BEACA5D489D1B8BA498A764465D6163A19037FC82651D6C6CFEB4100'), '두리팜', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10008, 14),
+(12, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('D30321058B755D347513843E2D5F31B0322DE55DC938A11C0A5D048ADA26FA3B899A34E0D343F5C6AD19DC89E498'), '두리의약유통', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10009, 15),
+(13, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('45EE55F6925D7E677B638A338849A0079847E576C854832713372AC1393B43C70AEEEEE8D03DE340146535B8CE'), '메디링크', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1004, NULL, 17),
+(14, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('EA67595C711E9D18959F37889F77057B592863BAE776DF28CCFB8B32A243CF5976FD23762E5DDE9A4ABB1A895B5A'), '링크제약', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10010, 18),
+(15, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('E10F31CC683685DB450C696162C71ED45F09B1A1D84C142674B551E324A9436137880412418756EA55C88BC8A246'), '링크팜', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10011, 19),
+(16, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('F14F837772C62A0A900A767BDC741634740BFA2146B05BCD120B473D155FCFBBAC681AEEA5F697768F48470B5053'), '링크의약유통', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10012, 20),
+(17, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('819A5FA512ECF126BB1534824EE0F37719C1EEAE38CCE4ED7D5633C9C2612B22384D410D7C0A6E1F6DE21A09D6'), '두리스테이', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1005, NULL, 22),
+(18, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('E8BE8D2628553EF17AF82F786665929B7152457E11008F0CBCF115A8D225C66C8A66BC8E48E6BCAFA4892A5379C4'), '두리호텔', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10013, 23),
+(19, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('A8FB8E3598851A5CC5763F841FDC07377C31B293E549E1EDA44E5902C2C5FE8FFF7B4D12E3C9F55D3C4C2E147F0C'), '두리리조트', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10014, 24),
+(20, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('FCC64DF9DAD09BA9AA441D9F69BDE5654519EF9033874ACD5EC2033A6BB2B1D231CB77811CD55EE4937EAE89091B'), '두리펜션', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10015, 25),
+(21, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('B247F69177C5E060DD304A8D14D8C8BC7D8513E29206E58722F43D989CFA4DEAD44360EBD21EAEB3748DD1041E'), '스테이온', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1006, NULL, 27),
+(22, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('E69735B50345F4EDAF41A40263AA0E027146A272FD0F73D08902202EE793999E947D6BA533BA51126292C6E9BEFE'), '온스테이호텔', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10016, 28),
+(23, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('B867783FA6667CA3651653D3066D66CCF101E4A3E564B14FC43E46748274F6FC79B6965F814DA01D48ED971C6169'), '온스테이리조트', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10017, 29),
+(24, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('299AF01FFE3B532D9924681460B81853FB2B2A113DD31CDDF3DBA493FE6BF75B6D02C410C64672B56C6D6B8129F7'), '온스테이펜션', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10018, 30),
+(25, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('4CCDF67EA9ACE5F9F072A70C132708C7ACA6A29306DEF10775274A000088A152A5B55FEB504A29EB2DB234E395'), '두리티켓', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1007, NULL, 32),
+(26, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('9CE082BA6980FF85AE44F72E2F93F4BE0512646BFBD49BDBABEA81F37EFF3347BB1B161B06603D71CD9AA2F5916B'), '두리공연기획', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10019, 33),
+(27, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('C77B545B370054C29C63AE90AD4150593EE8D03FD8FBAD8982BFA17DAEE1C8F396319CF43975BE4356EF8C88B01B'), '두리뮤지컬', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10020, 34),
+(28, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('079052C55C171854541D166E20B8EA6094B417E5B4B02D5A0A20DF573C8A53D456DE6E363E6CCF68F1E7D8EE6C32'), '두리전시기획', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10021, 35),
+(29, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('016373F8CB8015D98B915361B87644E5083D28E17F9A7E59A9E221258DBBD794907A9B355AFF078369B48F0331'), '티켓온', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1008, NULL, 37),
+(30, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('721F17BF451E1AAA5EE3ABFD3E54BD9D14B25FF8DD5347CD67DB0636750D8C283AC78C6A6C863CFC3C321CDB5D0F'), '온스테이지', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10022, 38),
+(31, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('7DCE712D283D22F01E306C1576F2A79A22D7FA71DCD04A9E363C21C47AE68FDA739BA1270DADA9177802C96FD493'), '온콘서트', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10023, 39),
+(32, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('E70B8791DF3FE9756C06D28EC61E473F11E680A855ADB9E4F846408436E0E2523AFDF8F8522902D34B47CECAD835'), '온아트', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10024, 40),
+(33, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('38F77405489DFA3232939ED251FD088A4FCA0A0660113E1BBEB564931AE120284518327E3642034D92AB728FE8'), '두리트립', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1009, NULL, 42),
+(34, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('49503FD9F46A5981548EB088D874029343994483158231DFC99DF450533F890DD0BB77C329EB1AA63F078CB18DC2'), '두리여행사', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10025, 43),
+(35, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('99079EB675AE9A5177AF548B629CE7B68C73FE70672CF2EDC42C9FDAEF94C684920F7708DE96132AFB811380A3F5'), '두리투어', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10026, 44),
+(36, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('87FA0077BABE63626DFC8345D7BF42BA33C564FECC64B722DDF815804866D9E2C6F1D718BD3A793EA20EA32E5896'), '두리트래블', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10027, 45),
+(37, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('546DDA2CEB7888F60D8940A20A6D757D5669C59450C3503A93166502F20391EF550077FCAC30647DDB5AA68868'), '트립온', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1010, NULL, 47),
+(38, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('6BDACAE2BE0C81D885ED94DA972097BD5A41A8D8C2659A9C28B42AE76DBE17E088BBC81E34645E4F052983926C86'), '온여행사', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10028, 48),
+(39, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('295D5302CAEEDF016B755EEE46B11677223FC536658F8C78E76F5614AA78BF5C161F6D9CB8669514F8A0D7C0CAC3'), '온투어', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10029, 49),
+(40, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('5A5FCFA49B1D0EB7E92D7CF8C9628940B0CA9B523A8C5A943AA5771794F05C844E81E499B5CC1B5C48282909C99B'), '온트래블', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10030, 50),
+(41, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('E8B28D266DF93A21A1E2A8F07DA7BA0A83EAB8FC881DCDF619D70D13CCEC63F16C9E4FBAF76D2A7F04F576B128'), '두리배달', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1011, NULL, 52),
+(42, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('642EAD81BEE6260F577124E3FC03D8061DEAFD5BD272B293BA695810972029E73FD3CDEF5E0263CB4F238557BBEC'), '두리치킨', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10031, 53),
+(43, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('7BB6D8923ACDAFBDE28E1CEB39F7B8AEE8784184FE7077CABBB8BE5362FD6DD071A00F8027DB3B6C194E76645787'), '두리피자', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10032, 54),
+(44, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('2D745F0F7A33628E0EEEDDEC2B85C93AEE750A1A359F6F62F601B2CD0EB5F2DCF4B2D2C76BAE2ECC480A99FE4009'), '두리분식', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10033, 55),
+(45, 'PLATFORM', 'MOCK_BANK', '우리은행(모의)', UNHEX('DAEE16379C5F75F144D6E2D2C19F973057DB8D53CFEE81907C5018B69860B1383A746EF9C08E7D98AD65BC8F85'), '배달온', 1, 'ACTIVE', '2026-01-01 00:00:00.000', 1012, NULL, 57),
+(46, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('A5C89FCEBF950A15F171FA00F9DEE50360E042038336D69C4FDE24E501A775BA45CCA982218B40DD531A53C20742'), '온치킨', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10034, 58),
+(47, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('37EF58C1D6134B3E6D099E8C1335CF35E05FC1CB865F8DCDCA185B43B358CA1758952FFCB59D69FAF821BE96DD50'), '온피자', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10035, 59),
+(48, 'MERCHANT', 'MOCK_BANK', '우리은행(모의)', UNHEX('21D84A1E1B686B76F25D832523B49A627C8E6E35F06F06F315A065BBFA915BD649B1195E36A48B3FCBA844A6A2C3'), '온분식', 1, 'ACTIVE', '2026-01-01 00:00:00.000', NULL, 10036, 60);
+UPDATE `bank_settlement_db`.`platform` p JOIN `bank_settlement_db`.`settlement_account` s ON s.platform_id=p.platform_id AND s.owner_type='PLATFORM' SET p.settlement_account_id=s.account_id;
+UPDATE `bank_settlement_db`.`merchant` m JOIN `bank_settlement_db`.`settlement_account` s ON s.merchant_id=m.merchant_id AND s.owner_type='MERCHANT' SET m.settlement_account_id=s.account_id;
+
+INSERT INTO `bank_settlement_db`.`user_account` (`user_id`, `username`, `password_hash`, `role`, `is_active`, `created_at`, `platform_id`, `merchant_id`) VALUES
+(1, 'bank_admin', '$2y$12$imdY/WAAb6tyn0lvvRdHf.AMAezshDMiDGBKiQ2yyljTeRqf9Wr82', 'BANK_ADMIN', 1, '2026-01-01 00:00:00.000', NULL, NULL),
+(2, 'platform_stay', '$2y$12$l6449jPD2UDJ39cB4E2mDe/eYj7Bx8/J6m03et2yG08os1AvUFQzi', 'PLATFORM', 1, '2026-01-01 00:00:00.000', 1005, NULL),
+(3, 'merchant_hotel', '$2y$12$o1vXyPUBPRXIGg7vEfEW5OzBa/AZIOhfTS.EhmIG.smNLxnF7lp7y', 'MERCHANT', 1, '2026-01-01 00:00:00.000', NULL, 10013);
+-- AIR/PHM 4개 플랫폼은 운영 가능, 나머지는 목록·등록·중지 상태 사례다.
+UPDATE platform SET status=CASE WHEN platform_id BETWEEN 1001 AND 1004 THEN 'ACTIVE'
+                               WHEN MOD(platform_id,2)=0 THEN 'SUSPENDED' ELSE 'DRAFT' END;
+UPDATE merchant SET status=CASE WHEN merchant_id=10003 THEN 'DRAFT'
+                               WHEN merchant_id=10012 THEN 'SUSPENDED'
+                               WHEN platform_id BETWEEN 1001 AND 1004 THEN 'ACTIVE'
+                               WHEN MOD(platform_id,2)=0 THEN 'SUSPENDED' ELSE 'DRAFT' END;
+UPDATE bank_interface_db.interface_platform i JOIN platform p ON p.platform_id=i.platform_id
+SET i.status=p.status;
+-- 계좌 미확인/중지로 인한 지급 불가 사례. 다른 필수 참조는 보존한다.
+UPDATE settlement_account SET is_verified=0 WHERE merchant_id=10011;
+UPDATE settlement_account SET status='INACTIVE' WHERE merchant_id=10012;
+COMMIT;
+
+
 /**
  * 담당자: 김수아
  * 날짜: 2026-11-29
@@ -1067,3 +2339,196 @@ LEFT JOIN bank_settlement_db.law l ON l.category = s.category AND l.law_type = s
 GROUP BY s.category ORDER BY s.category;
 DROP TEMPORARY TABLE bank_settlement_db.safe_law_seed_stage;
 
+
+
+-- 항공·의약품 전용 목데이터. 다른 4개 업종에는 템플릿을 만들지 않는다.
+-- 02 마스터와 변경하지 않은 04 법령 SQL 이후 실행한다. 신규 빈 개발 DB용.
+-- fee_policy.rate/min/max는 퍼센트(7=7%), 계약 fee_bps는 rate*100.
+-- confirm_rule: trigger_source(PG/PLATFORM), event, days(달력일 경과).
+-- settlement_cycle: payout_days, day_basis(CALENDAR_DAY/BUSINESS_DAY),
+-- payout_time(KST), timezone, holiday_dates. qualified_at의 KST 날짜 다음 날부터 N일을 센다.
+-- N=0은 해당 날짜의 지정 시각이며 영업일은 주말과 holiday_dates를 제외한다.
+-- refund_policy/hold_policy는 저장·제공 전용. 계산에 적용하지 않는다.
+-- 환불의 days/fee_rate_percent는 표시 예시이며 실제 환불액 계산에 사용하지 않는다.
+-- 요율·일수는 합성 시연 정책이며 법정값이 아니다.
+USE bank_settlement_db;
+SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
+SET time_zone = '+00:00';
+START TRANSACTION;
+
+-- 업종 승인본 4건: AIR 결제/탑승 완료, PHM 결제/납품 완료.
+INSERT INTO industry_template
+(industry_id,version,status,approved_by,approved_at,rejection_reason,
+ recipients,fee_policy,confirm_rule,settlement_cycle,refund_policy,custom_fields,law_refs)
+SELECT i.industry_id,s.version,'APPROVED',1,'2026-01-02 00:00:00.000',NULL,
+ JSON_OBJECT('options',JSON_ARRAY('PLATFORM','MERCHANT'),'selected',JSON_ARRAY('PLATFORM','MERCHANT')),
+ JSON_OBJECT('rate',s.rate,'min',0,'max',12,'unit','PERCENT'),
+ JSON_OBJECT('trigger_source',s.trigger_source,'event',s.event,'days',s.days),
+ JSON_OBJECT('payout_days',s.payout_days,'day_basis',s.day_basis,
+             'payout_time',s.payout_time,'timezone','Asia/Seoul','holiday_dates',JSON_ARRAY()),
+ JSON_ARRAY(JSON_OBJECT('days',7,'fee_rate_percent',10),
+            JSON_OBJECT('days',14,'fee_rate_percent',5),
+            JSON_OBJECT('days',21,'fee_rate_percent',0)),
+ JSON_ARRAY(),
+ -- 기존 법령 ID와 판본을 연결한다. 합성 요율의 법적 근거로 사용하지 않는다.
+ (SELECT COALESCE(JSON_ARRAYAGG(JSON_OBJECT('law_id',l.law_id,'provision',l.provision,
+                                          'version_label',l.version_label)),JSON_ARRAY())
+    FROM law l WHERE l.category=i.industry_code)
+FROM industry i
+JOIN (
+ SELECT 'AIR' code,'AIR-PAYMENT-V1' version,7.0 rate,'PG' trigger_source,
+        'PAYMENT_APPROVED' event,0 days,3 payout_days,'BUSINESS_DAY' day_basis,'10:00:00' payout_time
+ UNION ALL SELECT 'AIR','AIR-FLIGHT-V1',5.0,'PLATFORM','FLIGHT_COMPLETED',0,3,'CALENDAR_DAY','10:00:00'
+ UNION ALL SELECT 'PHM','PHM-PAYMENT-V1',8.0,'PG','PAYMENT_APPROVED',0,2,'CALENDAR_DAY','14:00:00'
+ UNION ALL SELECT 'PHM','PHM-ACCEPTED-V1',6.0,'PLATFORM','DELIVERY_COMPLETED',1,5,'BUSINESS_DAY','15:00:00'
+) s ON s.code=i.industry_code;
+
+-- 각 업종에 초안·검토 중·반려 버전 추가. 미승인 버전의 승인자·승인 시각은 NULL.
+INSERT INTO industry_template
+(industry_id,version,status,approved_by,approved_at,rejection_reason,
+ recipients,fee_policy,confirm_rule,settlement_cycle,refund_policy,custom_fields,law_refs)
+SELECT t.industry_id,CONCAT(SUBSTRING_INDEX(t.version,'-',1),'-',s.status,'-V2'),s.status,
+ NULL,NULL,CASE WHEN s.status='REJECTED' THEN '목데이터: 지급 조건 재검토 필요' ELSE NULL END,
+ t.recipients,t.fee_policy,t.confirm_rule,t.settlement_cycle,NULL,t.custom_fields,t.law_refs
+FROM industry_template t
+CROSS JOIN (SELECT 'DRAFT' status UNION ALL SELECT 'IN_REVIEW' UNION ALL SELECT 'REJECTED') s
+WHERE t.version IN ('AIR-PAYMENT-V1','PHM-PAYMENT-V1');
+
+-- 같은 업종의 승인본을 4개 플랫폼으로 상속하고 수수료 수정값을 최종 정책에 병합한다.
+INSERT INTO platform_template
+(platform_id,industry_template_id,version,status,override_fields,final_fields,hold_policy,
+ approved_by,approved_at,rejection_reason,created_at)
+SELECT p.platform_id,t.template_id,CONCAT('PLT-',p.platform_id,'-V1'),'APPROVED',
+ CASE WHEN p.platform_id IN (1002,1004)
+      THEN JSON_OBJECT('fee_policy',JSON_SET(t.fee_policy,'$.rate',
+                       CASE p.platform_id WHEN 1002 THEN 4.5 ELSE 5.5 END)) ELSE JSON_OBJECT() END,
+ JSON_OBJECT(
+   'recipients',JSON_SET(t.recipients,'$.platform_id',p.platform_id,'$.merchant_ids',
+      (SELECT JSON_ARRAYAGG(m.merchant_id) FROM merchant m WHERE m.platform_id=p.platform_id)),
+   'fee_policy',CASE WHEN p.platform_id IN (1002,1004)
+                    THEN JSON_SET(t.fee_policy,'$.rate',CASE p.platform_id WHEN 1002 THEN 4.5 ELSE 5.5 END)
+                    ELSE t.fee_policy END,
+   'confirm_rule',t.confirm_rule,'settlement_cycle',t.settlement_cycle,
+   'refund_policy',t.refund_policy,'custom_fields',t.custom_fields,'law_refs',t.law_refs),
+ CASE WHEN p.platform_id IN (1001,1004)
+      THEN JSON_OBJECT('enabled',TRUE,'rate_percent',10,'reason','목데이터: 저장·제공용 보류 설정')
+      ELSE NULL END,
+ 1,'2026-01-03 00:00:00.000',NULL,'2026-01-02 00:00:00.000'
+FROM platform p
+JOIN industry_template t ON t.industry_id=p.industry_id AND t.status='APPROVED'
+ AND t.version=CASE p.platform_id WHEN 1001 THEN 'AIR-PAYMENT-V1' WHEN 1002 THEN 'AIR-FLIGHT-V1'
+                                WHEN 1003 THEN 'PHM-PAYMENT-V1' WHEN 1004 THEN 'PHM-ACCEPTED-V1' END
+WHERE p.platform_id BETWEEN 1001 AND 1004;
+
+-- 플랫폼별 추가 버전 상태 분산. 상속 업종은 승인본으로 고정한다.
+INSERT INTO platform_template
+(platform_id,industry_template_id,version,status,override_fields,final_fields,hold_policy,
+ approved_by,approved_at,rejection_reason,created_at)
+SELECT t.platform_id,t.industry_template_id,CONCAT('PLT-',t.platform_id,'-',s.status,'-V2'),s.status,
+ t.override_fields,t.final_fields,NULL,NULL,NULL,
+ CASE WHEN s.status='REJECTED' THEN '목데이터: 플랫폼 정책 재검토 필요' ELSE NULL END,
+ '2026-02-01 00:00:00.000'
+FROM platform_template t
+CROSS JOIN (SELECT 'DRAFT' status UNION ALL SELECT 'IN_REVIEW' UNION ALL SELECT 'REJECTED') s
+WHERE t.status='APPROVED' AND t.platform_id BETWEEN 1001 AND 1004;
+COMMIT;
+
+
+-- 7-2 입점사별 계약 목데이터. 필수 템플릿 FK 때문에 05 템플릿 이후 실행한다.
+-- AIR/PHM 12개 입점사만 정책을 가진다. 나머지 업종은 등록 목록만 제공한다.
+-- 각 승인본은 같은 플랫폼의 승인 템플릿에서 값을 복사한다.
+-- DRAFT/IN_REVIEW/REJECTED에는 승인자·승인 시각을 넣지 않는다.
+-- APPROVED는 입점사별 최대 1건. RETIRED는 이력이며 현재 정책 선택에서 제외한다.
+USE bank_settlement_db;
+SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
+SET time_zone = '+00:00';
+START TRANSACTION;
+
+INSERT INTO platform_merchant_contract
+(contract_id,platform_id,platform_template_id,contract_version,fee_bps,recipients,
+ confirm_rule,settlement_cycle,refund_policy,hold_policy,custom_fields,
+ reviewed_by,reviewed_at,created_at,merchant_id,status)
+SELECT m.merchant_id,m.platform_id,t.platform_template_id,CONCAT('MOCK-M-',m.merchant_id,'-V1'),
+ CAST(ROUND(JSON_UNQUOTE(JSON_EXTRACT(t.final_fields,'$.fee_policy.rate'))*100) AS UNSIGNED),
+ JSON_SET(JSON_EXTRACT(t.final_fields,'$.recipients'),'$.merchant_ids',JSON_ARRAY(m.merchant_id)),
+ JSON_EXTRACT(t.final_fields,'$.confirm_rule'),JSON_EXTRACT(t.final_fields,'$.settlement_cycle'),
+ CASE WHEN MOD(m.merchant_id,2)=1 THEN JSON_EXTRACT(t.final_fields,'$.refund_policy') ELSE NULL END,
+ CASE WHEN MOD(m.merchant_id,2)=1 THEN t.hold_policy ELSE NULL END,
+ JSON_EXTRACT(t.final_fields,'$.custom_fields'),
+ CASE WHEN m.merchant_id IN (10003,10005,10006) THEN NULL ELSE 1 END,
+ CASE WHEN m.merchant_id IN (10003,10005,10006) THEN NULL ELSE '2026-01-04 00:00:00.000' END,
+ '2026-01-03 00:00:00.000',m.merchant_id,
+ CASE m.merchant_id WHEN 10003 THEN 'DRAFT' WHEN 10005 THEN 'IN_REVIEW'
+                    WHEN 10006 THEN 'REJECTED' ELSE 'APPROVED' END
+FROM merchant m
+JOIN platform_template t ON t.platform_id=m.platform_id AND t.version=CONCAT('PLT-',m.platform_id,'-V1')
+ AND t.status='APPROVED'
+WHERE m.platform_id BETWEEN 1001 AND 1004;
+
+-- 승인 이력 4건. 현재 승인본과 판본을 구분하고 재계산용 참조를 보존할 수 있다.
+INSERT INTO platform_merchant_contract
+(contract_id,platform_id,platform_template_id,contract_version,fee_bps,recipients,
+ confirm_rule,settlement_cycle,refund_policy,hold_policy,custom_fields,
+ reviewed_by,reviewed_at,created_at,merchant_id,status)
+SELECT c.contract_id+100000,c.platform_id,c.platform_template_id,CONCAT('MOCK-M-',c.merchant_id,'-V0'),
+ c.fee_bps,c.recipients,c.confirm_rule,c.settlement_cycle,NULL,NULL,c.custom_fields,
+ 1,'2026-01-03 12:00:00.000','2026-01-03 01:00:00.000',c.merchant_id,'RETIRED'
+FROM platform_merchant_contract c WHERE c.merchant_id IN (10001,10004,10007,10010);
+
+-- 각 플랫폼에 초안·검토·반려 계약 판본을 추가한다. 계산 입력은 모두 채워 둔다.
+INSERT INTO platform_merchant_contract
+(contract_id,platform_id,platform_template_id,contract_version,fee_bps,recipients,
+ confirm_rule,settlement_cycle,refund_policy,hold_policy,custom_fields,
+ reviewed_by,reviewed_at,created_at,merchant_id,status)
+SELECT c.contract_id+200000+s.n*100000,c.platform_id,c.platform_template_id,
+ CONCAT('MOCK-M-',c.merchant_id,'-',s.status,'-V2'),
+ c.fee_bps,c.recipients,c.confirm_rule,c.settlement_cycle,NULL,NULL,c.custom_fields,
+ NULL,NULL,'2026-02-01 00:00:00.000',c.merchant_id,s.status
+FROM platform_merchant_contract c
+CROSS JOIN (SELECT 1 n,'DRAFT' status UNION ALL SELECT 2,'IN_REVIEW' UNION ALL SELECT 3,'REJECTED') s
+WHERE c.contract_id IN (10001,10004,10007,10010);
+COMMIT;
+
+
+-- 항공·의약 플랫폼 각 3개 및 업종별 2,000건 추가. 모의 데이터, 기존 데이터 유지.
+SET NAMES utf8mb4;
+SET time_zone = '+00:00';
+START TRANSACTION;
+-- 신규 플랫폼은 계좌 등록·정산 정책 심사 전인 DRAFT 상태로 등록한다.
+INSERT INTO bank_settlement_db.platform (`platform_id`, `platform_code`, `platform_name`, `industry_id`, `settlement_account_id`, `status`, `created_at`) VALUES
+(1013, 'PLT-AIR-003', '구름항공', 1, NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1014, 'PLT-AIR-004', '새빛에어', 1, NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1015, 'PLT-AIR-005', '누리항공', 1, NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1016, 'PLT-PHM-003', '온누리메디', 2, NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1017, 'PLT-PHM-004', '새봄팜', 2, NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1018, 'PLT-PHM-005', '바른메디컬', 2, NULL, 'DRAFT', '2024-01-01 00:00:00.000')
+ON DUPLICATE KEY UPDATE platform_id = platform_id;
+INSERT INTO bank_settlement_db.merchant (`merchant_id`, `platform_id`, `external_merchant_id`, `merchant_code`, `merchant_name`, `settlement_account_id`, `status`, `created_at`) VALUES
+(10037, 1013, 'SEL-AIR-003-001', 'MCT-AIR-003-001', '구름항공 1사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10038, 1013, 'SEL-AIR-003-002', 'MCT-AIR-003-002', '구름항공 2사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10039, 1013, 'SEL-AIR-003-003', 'MCT-AIR-003-003', '구름항공 3사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10040, 1014, 'SEL-AIR-004-001', 'MCT-AIR-004-001', '새빛에어 1사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10041, 1014, 'SEL-AIR-004-002', 'MCT-AIR-004-002', '새빛에어 2사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10042, 1014, 'SEL-AIR-004-003', 'MCT-AIR-004-003', '새빛에어 3사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10043, 1015, 'SEL-AIR-005-001', 'MCT-AIR-005-001', '누리항공 1사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10044, 1015, 'SEL-AIR-005-002', 'MCT-AIR-005-002', '누리항공 2사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10045, 1015, 'SEL-AIR-005-003', 'MCT-AIR-005-003', '누리항공 3사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10046, 1016, 'SEL-PHM-003-001', 'MCT-PHM-003-001', '온누리메디 1사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10047, 1016, 'SEL-PHM-003-002', 'MCT-PHM-003-002', '온누리메디 2사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10048, 1016, 'SEL-PHM-003-003', 'MCT-PHM-003-003', '온누리메디 3사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10049, 1017, 'SEL-PHM-004-001', 'MCT-PHM-004-001', '새봄팜 1사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10050, 1017, 'SEL-PHM-004-002', 'MCT-PHM-004-002', '새봄팜 2사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10051, 1017, 'SEL-PHM-004-003', 'MCT-PHM-004-003', '새봄팜 3사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10052, 1018, 'SEL-PHM-005-001', 'MCT-PHM-005-001', '바른메디컬 1사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10053, 1018, 'SEL-PHM-005-002', 'MCT-PHM-005-002', '바른메디컬 2사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
+(10054, 1018, 'SEL-PHM-005-003', 'MCT-PHM-005-003', '바른메디컬 3사업부', NULL, 'DRAFT', '2024-01-01 00:00:00.000')
+ON DUPLICATE KEY UPDATE merchant_id = merchant_id;
+INSERT INTO bank_interface_db.interface_platform (`platform_id`, `pg_id`, `pg_merchant_id`, `fund_account_id`, `policy_version`, `status`, `updated_at`) VALUES
+(1013, 'PG-001', 'MID-AIR-003', NULL, 1, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1014, 'PG-002', 'MID-AIR-004', NULL, 1, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1015, 'PG-001', 'MID-AIR-005', NULL, 1, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1016, 'PG-001', 'MID-PHM-003', NULL, 1, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1017, 'PG-002', 'MID-PHM-004', NULL, 1, 'DRAFT', '2024-01-01 00:00:00.000'),
+(1018, 'PG-001', 'MID-PHM-005', NULL, 1, 'DRAFT', '2024-01-01 00:00:00.000')
+ON DUPLICATE KEY UPDATE platform_id = platform_id;
+COMMIT;
