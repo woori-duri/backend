@@ -1,4 +1,4 @@
--- 7-1. DB명세서 기준 | MySQL 8.4 | 신규 빈 DB에 1회 실행
+-- 7-2. DB명세서 기준 | MySQL 8.4 | 신규 빈 DB에 1회 실행
 CREATE DATABASE IF NOT EXISTS `pg_db` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 USE `pg_db`;
 SET NAMES utf8mb4;
@@ -70,7 +70,7 @@ ALTER TABLE `pg_db`.`pg_transaction` ADD CONSTRAINT `fk_pg_transaction_1` FOREIG
 ALTER TABLE `pg_db`.`pg_transaction` ADD CONSTRAINT `fk_pg_transaction_2` FOREIGN KEY (`merchant_key`, `pg_id`) REFERENCES `pg_db`.`pg_merchant` (`merchant_key`, `pg_id`);
 ALTER TABLE `pg_db`.`pg_outbox` ADD CONSTRAINT `fk_pg_outbox_1` FOREIGN KEY (`merchant_key`) REFERENCES `pg_db`.`pg_merchant` (`merchant_key`);
 
--- pg_funding_account (7-1. DB명세서, PG 모의 자금 관리)
+-- pg_funding_account (7-2. DB명세서, PG 모의 자금 관리)
 CREATE TABLE `pg_db`.`pg_funding_account` (
   `account_id` BIGINT NOT NULL AUTO_INCREMENT,
   `account_number` VARCHAR(64) NOT NULL,

@@ -1,9 +1,8 @@
--- 개발용 가상 입력 데이터 | 신규 빈 DB에 1회 실행
--- 02는 업종 6건, 플랫폼 12건, 입점사 36건 및 계좌/사용자/PG 연계 마스터의 단일 초기 적재 파일이다.
--- 05_seed_air_phm_templates.sql에서만 항공/의약품 플랫폼 1001~1004 및 소속 입점사를 ACTIVE로 전환한다.
--- user_id=1(BANK_ADMIN)은 05 템플릿 승인자의 FK 대상이다. 기존 계좌 암호문/해시 및 사용자 해시는 그대로 유지한다.
--- interface_platform은 별도 PG 연계 설정이다. 05의 입점사 지급 정책을 직접 복사하지 않는다.
--- 현재 대외계 DDL은 MONTHLY를 표현하지 못하므로 PHM 월 단위 계약 주기를 이 테이블에 억지로 저장하지 않는다.
+-- 개발용 가상 마스터 | 6개 업종·12개 플랫폼·36개 입점사 목록 유지.
+-- 실제 정산 정책/원천 데이터는 AIR/PHM 4개 플랫폼에 집중한다.
+-- 적재 순서: 02 마스터 → 04 기존 법령 → 05 템플릿 → 06 입점사별 계약.
+-- 암호화 계좌·계좌 검색 해시·로그인 해시는 기존 값을 보존한다.
+-- 대외계의 기존 일정 필드는 NULL이며 계약 settlement_cycle만 계산에 사용한다.
 SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
 SET time_zone = '+00:00';
 USE `bank_settlement_db`;
@@ -130,18 +129,18 @@ INSERT INTO `bank_settlement_db`.`merchant` (`merchant_id`, `platform_id`, `exte
 (10035, 1012, 'SEL-DLV-002-002', 'MCT-DLV-002-002', '온피자', NULL, 'DRAFT', '2026-01-01 00:00:00.000'),
 (10036, 1012, 'SEL-DLV-002-003', 'MCT-DLV-002-003', '온분식', NULL, 'DRAFT', '2026-01-01 00:00:00.000');
 INSERT INTO `bank_interface_db`.`interface_platform` (`platform_id`, `pg_id`, `pg_merchant_id`, `fund_account_id`, `payout_delay_days`, `payout_time`, `holiday_dates`, `policy_version`, `status`, `updated_at`, `payout_day_unit`, `weekly_terms`) VALUES
-(1001, 'PG-001', 'MID-AIR-001', 1, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1002, 'PG-002', 'MID-AIR-002', 6, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1003, 'PG-002', 'MID-PHM-001', 11, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1004, 'PG-001', 'MID-PHM-002', 16, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1005, 'PG-001', 'MID-ACC-001', 21, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1006, 'PG-002', 'MID-ACC-002', 26, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1007, 'PG-002', 'MID-PRF-001', 31, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1008, 'PG-001', 'MID-PRF-002', 36, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1009, 'PG-001', 'MID-TRV-001', 41, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1010, 'PG-002', 'MID-TRV-002', 46, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1011, 'PG-002', 'MID-DLV-001', 51, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL),
-(1012, 'PG-001', 'MID-DLV-002', 56, 3, '10:00:00', '[]', 1, 'DRAFT', '2026-01-01 00:00:00.000', 'BUSINESS_DAY', NULL);
+(1001, 'PG-001', 'MID-AIR-001', 1, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1002, 'PG-002', 'MID-AIR-002', 6, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1003, 'PG-002', 'MID-PHM-001', 11, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1004, 'PG-001', 'MID-PHM-002', 16, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1005, 'PG-001', 'MID-ACC-001', 21, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1006, 'PG-002', 'MID-ACC-002', 26, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1007, 'PG-002', 'MID-PRF-001', 31, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1008, 'PG-001', 'MID-PRF-002', 36, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1009, 'PG-001', 'MID-TRV-001', 41, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1010, 'PG-002', 'MID-TRV-002', 46, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1011, 'PG-002', 'MID-DLV-001', 51, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL),
+(1012, 'PG-001', 'MID-DLV-002', 56, NULL, NULL, NULL, 1, 'DRAFT', '2026-01-01 00:00:00.000', NULL, NULL);
 
 -- 기존 모의 계정계 수취계좌를 사전 인증한 초기 등록 데이터. 플랫폼/입점사 상태 및 계약 심사는 변경하지 않음.
 INSERT INTO `bank_settlement_db`.`settlement_account` (`account_id`, `owner_type`, `bank_code`, `bank_name`, `account_number`, `account_holder`, `is_verified`, `status`, `created_at`, `platform_id`, `merchant_id`, `core_account_id`) VALUES
@@ -200,4 +199,16 @@ INSERT INTO `bank_settlement_db`.`user_account` (`user_id`, `username`, `passwor
 (1, 'bank_admin', '$2y$12$imdY/WAAb6tyn0lvvRdHf.AMAezshDMiDGBKiQ2yyljTeRqf9Wr82', 'BANK_ADMIN', 1, '2026-01-01 00:00:00.000', NULL, NULL),
 (2, 'platform_stay', '$2y$12$l6449jPD2UDJ39cB4E2mDe/eYj7Bx8/J6m03et2yG08os1AvUFQzi', 'PLATFORM', 1, '2026-01-01 00:00:00.000', 1005, NULL),
 (3, 'merchant_hotel', '$2y$12$o1vXyPUBPRXIGg7vEfEW5OzBa/AZIOhfTS.EhmIG.smNLxnF7lp7y', 'MERCHANT', 1, '2026-01-01 00:00:00.000', NULL, 10013);
+-- AIR/PHM 4개 플랫폼은 운영 가능, 나머지는 목록·등록·중지 상태 사례다.
+UPDATE platform SET status=CASE WHEN platform_id BETWEEN 1001 AND 1004 THEN 'ACTIVE'
+                               WHEN MOD(platform_id,2)=0 THEN 'SUSPENDED' ELSE 'DRAFT' END;
+UPDATE merchant SET status=CASE WHEN merchant_id=10003 THEN 'DRAFT'
+                               WHEN merchant_id=10012 THEN 'SUSPENDED'
+                               WHEN platform_id BETWEEN 1001 AND 1004 THEN 'ACTIVE'
+                               WHEN MOD(platform_id,2)=0 THEN 'SUSPENDED' ELSE 'DRAFT' END;
+UPDATE bank_interface_db.interface_platform i JOIN platform p ON p.platform_id=i.platform_id
+SET i.status=p.status;
+-- 계좌 미확인/중지로 인한 지급 불가 사례. 다른 필수 참조는 보존한다.
+UPDATE settlement_account SET is_verified=0 WHERE merchant_id=10011;
+UPDATE settlement_account SET status='INACTIVE' WHERE merchant_id=10012;
 COMMIT;

@@ -3,6 +3,11 @@
  * 날짜: 2026-12-02
  * 기능: 플랫폼 주문과 PG 결제를 전체·신규 범위로 읽거나 미완료 주문을 다시 확인해 은행 대외계에 저장하고 이미 수집한 원천 위치를 알려 줍니다.
  */
+/**
+ * 담당자: 김다윤
+ * 날짜: 2026-12-03
+ * 기능: 7-2에서 제거한 contract_snapshot 조회를 주석으로 보존하고 현재 주문 컬럼만 수집하도록 맞춥니다.
+ */
 package com.woori.wooriduri.external.service;
 
 import java.nio.charset.StandardCharsets;
@@ -35,7 +40,9 @@ public class ExternalTradeImportService {
                t.pg_id, t.pg_payment_id, t.amount_krw AS order_amount_krw,
                CASE WHEN t.cancel_status = 'CONFIRMED' THEN t.amount_krw ELSE 0 END AS canceled_amount_krw,
                'KRW' AS currency, t.status AS order_status, t.service_completed_at,
-               t.contract_snapshot, s.account_snapshot, t.source_revision, t.completion_event,
+               -- 7-2에서 contract_snapshot이 제거되어 기존 조회문은 보관용으로 주석 처리한다.
+               -- t.contract_snapshot, s.account_snapshot, t.source_revision, t.completion_event,
+               s.account_snapshot, t.source_revision, t.completion_event,
                t.hold_status, t.created_at AS ordered_at, t.cancel_status
         FROM platform_db.platform_trade t
         JOIN platform_db.platform_company c ON c.platform_key = t.platform_key

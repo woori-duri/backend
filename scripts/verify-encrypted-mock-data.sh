@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # 담당자: 최종관 / 날짜: 2026-12-01
 # 기능: 최종 목데이터를 새 MySQL에 적재하고 은행 계정계·대외계 연결을 검증합니다.
+# 담당자: 김다윤 / 날짜: 2026-12-03
+# 기능: 템플릿·계약을 포함한 전체 초기화 SQL을 적재하고 정책·상태·원천 참조 검증을 추가합니다.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -43,8 +45,9 @@ done
 
 # Compose와 같은 스키마 → 시드 → 원천 파일 순서로 적재한다.
 for group in "${final_groups[@]}"; do
-    for sql in mysql/init/"$group"/01_schema_*.sql mysql/init/"$group"/0[23]_*.sql; do
-        load < "$sql"
+    for sql in mysql/init/"$group"/*.sql; do
+        load < "$sql" >/dev/null
+        echo "적재 완료: $group/$(basename "$sql")"
     done
     if [[ -n "$verify_dir" ]]; then
         verification=$(load < "$verify_dir/04_verify_${group}_db.sql")
@@ -54,6 +57,12 @@ for group in "${final_groups[@]}"; do
         fi
     fi
 done
+verification=$(load < mysql/verify/verify_settlement_mock_data.sql)
+printf '%s\n' "$verification"
+if printf '%s\n' "$verification" | awk -F '\t' '$NF == "FAIL" { found = 1 } END { exit !found }'; then
+    echo "정산 정책·원천 참조 검증 실패" >&2
+    exit 1
+fi
 # 팀 키를 받기 전에는 임시 DB의 재원 계좌와 외부 상대계정의 검색값만 재생성한다.
 # 원본 SQL과 계좌 암호문은 그대로 둔다.
 if [[ -n "$mode" && ${WOORIDURI_VERIFY_TEMP_LOOKUP_KEY:-false} == true ]]; then

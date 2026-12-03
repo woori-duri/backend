@@ -1,4 +1,4 @@
--- bank MySQL 8.4 초기화 SQL: 데이터베이스 → 테이블 → 외래키 순서.
+-- 7-2. DB명세서 기준 | bank MySQL 8.4 초기화 SQL: 데이터베이스 → 테이블 → 외래키 순서.
 -- 새 개발용 데이터 볼륨에 1회 실행. 기존 DB 마이그레이션용 아님.
 
 SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -51,14 +51,14 @@ CREATE TABLE `bank_settlement_db`.`trade_reconciliations` (
 CREATE TABLE `bank_settlement_db`.`seller_settlement_items` (
   `seller_settlement_item_id` BIGINT NOT NULL AUTO_INCREMENT,
   `trade_reconciliation_id` BIGINT NOT NULL,
-  `contract_id` BIGINT NULL,
+  `contract_id` BIGINT NULL COMMENT '아이템 생성 시 같은 플랫폼·입점사의 단일 APPROVED 계약 연결. 미확인·중복은 NULL 및 자격 HELD',
   `eligibility_status` VARCHAR(30) NOT NULL,
   `eligibility_reason` VARCHAR(500) NULL,
   `qualified_at` DATETIME(3) NULL,
   `scheduled_payout_date` DATE NULL,
   `calculation_status` VARCHAR(20) NOT NULL,
   `settlement_base_amount` DECIMAL(19,0) NULL,
-  `platform_fee_amount` DECIMAL(19,0) NULL,
+  `platform_fee_amount` DECIMAL(19,0) NOT NULL,
   `seller_discount_burden_amount` DECIMAL(19,0) NULL,
   `seller_pg_fee_burden_amount` DECIMAL(19,0) NULL,
   `seller_settlement_amount` DECIMAL(19,0) NULL,
@@ -76,7 +76,7 @@ CREATE TABLE `bank_settlement_db`.`seller_settlement_items` (
   UNIQUE KEY `uk_seller_settlement_items_01` (trade_reconciliation_id),
   KEY `idx_seller_settlement_items_01` (approval_status,scheduled_at),
   CONSTRAINT `chk_seller_settlement_items_01` CHECK (approval_status IN ('PENDING','APPROVED','HELD','CANCELED')),
-  CONSTRAINT `chk_seller_settlement_items_02` CHECK (approval_status <> 'APPROVED' OR (approved_at IS NOT NULL AND scheduled_at IS NOT NULL AND scheduled_at>=approved_at AND scheduled_payout_date IS NOT NULL AND approval_mode IS NOT NULL AND contract_id IS NOT NULL AND merchant_id IS NOT NULL AND eligibility_status='ELIGIBLE' AND calculation_status='CALCULATED' AND settlement_base_amount IS NOT NULL AND platform_fee_amount IS NOT NULL AND seller_discount_burden_amount=0 AND seller_discount_burden_amount IS NOT NULL AND seller_pg_fee_burden_amount=0 AND seller_pg_fee_burden_amount IS NOT NULL AND seller_settlement_amount IS NOT NULL AND platform_payout_amount IS NOT NULL AND seller_settlement_amount>=0 AND platform_payout_amount>=0 AND platform_payout_amount=platform_fee_amount AND seller_settlement_amount+platform_payout_amount=settlement_base_amount)),
+  CONSTRAINT `chk_seller_settlement_items_02` CHECK (approval_status <> 'APPROVED' OR (approved_at IS NOT NULL AND scheduled_at IS NOT NULL AND qualified_at IS NOT NULL AND scheduled_payout_date IS NOT NULL AND approval_mode IS NOT NULL AND contract_id IS NOT NULL AND merchant_id IS NOT NULL AND eligibility_status='ELIGIBLE' AND calculation_status='CALCULATED' AND settlement_base_amount IS NOT NULL AND platform_fee_amount IS NOT NULL AND seller_discount_burden_amount=0 AND seller_discount_burden_amount IS NOT NULL AND seller_pg_fee_burden_amount=0 AND seller_pg_fee_burden_amount IS NOT NULL AND seller_settlement_amount IS NOT NULL AND platform_payout_amount IS NOT NULL AND seller_settlement_amount>=0 AND platform_payout_amount>=0 AND platform_payout_amount=platform_fee_amount AND seller_settlement_amount+platform_payout_amount=settlement_base_amount)),
   CONSTRAINT `chk_seller_settlement_items_03` CHECK (eligibility_status IN ('PENDING','WAITING_TRADE','WAITING_PAYMENT','WAITING_USAGE','ELIGIBLE','HELD','EXCLUDED')),
   CONSTRAINT `chk_seller_settlement_items_04` CHECK (calculation_status IN ('PENDING','CALCULATED','BLOCKED')),
   CONSTRAINT `chk_seller_settlement_items_05` CHECK (approval_mode IN ('AUTO','MANUAL'))
@@ -137,7 +137,8 @@ CREATE TABLE `bank_settlement_db`.`payout_checks` (
   `seller_settlement_item_id` BIGINT NOT NULL,
   PRIMARY KEY (`payout_check_id`),
   UNIQUE KEY `uk_payout_checks_01` (seller_settlement_item_id),
-  CONSTRAINT `chk_payout_checks_01` CHECK (payout_status IN ('PENDING','PAYABLE','WAITING','HELD','EXCLUDED'))
+  CONSTRAINT `chk_payout_checks_01` CHECK (payout_status IN ('PENDING','PAYABLE','WAITING','HELD','EXCLUDED')),
+  CONSTRAINT `chk_payout_checks_02` CHECK (payout_status<>'PAYABLE' OR (fund_check_status='SUFFICIENT' AND seller_check_status='VALID' AND duplicate_check_status='CLEAR' AND hold_check_status='CLEAR' AND seller_planned_payout_amount>0))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_settlement_db`.`settlement_payout_instruction` (
@@ -176,7 +177,8 @@ CREATE TABLE `bank_settlement_db`.`settlement_refund` (
   PRIMARY KEY (`refund_id`),
   UNIQUE KEY `uk_settlement_refund_01` (payment_record_id),
   CONSTRAINT `chk_settlement_refund_01` CHECK (amount>0),
-  CONSTRAINT `chk_settlement_refund_02` CHECK (status IN ('REQUESTED','HELD','APPROVED','BANK_RETURNED','COMPLETED','REJECTED'))
+  CONSTRAINT `chk_settlement_refund_02` CHECK (status IN ('REQUESTED','HELD','APPROVED','BANK_RETURNED','COMPLETED','REJECTED')),
+  CONSTRAINT `chk_settlement_refund_03` CHECK (status<>'COMPLETED' OR pg_result_message_id IS NOT NULL)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_settlement_db`.`settlement_event` (
@@ -231,7 +233,7 @@ CREATE TABLE `bank_settlement_db`.`industry_template` (
   `fee_policy` JSON NOT NULL,
   `confirm_rule` JSON NOT NULL,
   `settlement_cycle` JSON NOT NULL,
-  `refund_policy` JSON NOT NULL,
+  `refund_policy` JSON NULL COMMENT '저장·제공 전용 일수별 수수료율 목록(days, fee_rate_percent). 정산·환불 계산에 미적용',
   `custom_fields` JSON NOT NULL,
   `law_refs` JSON NOT NULL,
   PRIMARY KEY (`template_id`),
@@ -278,7 +280,7 @@ CREATE TABLE `bank_settlement_db`.`platform_template` (
   `status` VARCHAR(20) NOT NULL,
   `override_fields` JSON NOT NULL,
   `final_fields` JSON NOT NULL,
-  `hold_policy` JSON NOT NULL,
+  `hold_policy` JSON NULL COMMENT '저장·제공 전용 보류 설정. 정산 판단·지급액 계산에 미적용',
   `approved_by` BIGINT NULL,
   `approved_at` DATETIME(3) NULL,
   `rejection_reason` VARCHAR(500) NULL,
@@ -327,36 +329,34 @@ CREATE TABLE `bank_settlement_db`.`settlement_account` (
   CONSTRAINT `chk_settlement_account_04` CHECK (status IN ('ACTIVE','INACTIVE'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
+-- 아이템 생성 시 현재 단일 APPROVED 계약을 연결하고 연결된 contract_id는 자동 교체하지 않는다.
+-- 승인 계약 미확인·중복이면 contract_id=NULL, 자격 HELD, 계산 BLOCKED 및 사유를 저장한다.
+-- 계약 미확인 항목의 계약 연결은 추후 명시적 재심사에서 수행한다.
+-- 승인 서비스는 merchant 행을 잠근 트랜잭션에서 기존 APPROVED를 RETIRED로 전환하고
+-- 새 판본을 승인한다. 플랫폼·입점사별 APPROVED 최대 1건은 이 승인 절차로 보장한다.
+-- 지급액은 원금-플랫폼 수수료이며 refund_policy/hold_policy는 저장·제공만 한다.
 CREATE TABLE `bank_settlement_db`.`platform_merchant_contract` (
   `contract_id` BIGINT NOT NULL AUTO_INCREMENT,
   `platform_id` BIGINT NOT NULL,
-  `platform_template_id` BIGINT NULL,
+  `platform_template_id` BIGINT NOT NULL,
   `contract_version` VARCHAR(64) NOT NULL,
-  `file_ref` VARCHAR(512) NOT NULL,
-  `source_text` LONGTEXT NOT NULL,
-  `recipients_text` TEXT NULL,
-  `fee_policy_text` TEXT NULL,
-  `confirm_rule_text` TEXT NULL,
-  `settlement_cycle_text` TEXT NULL,
-  `refund_policy_text` TEXT NULL,
-  `hold_policy_text` TEXT NULL,
-  `comparison_result` JSON NULL,
+  `fee_bps` INT UNSIGNED NULL COMMENT '확정 수수료율. 1퍼센트=100bp',
+  `recipients` JSON NULL,
+  `confirm_rule` JSON NULL COMMENT '정산 시작 기준: trigger_source, event, days',
+  `settlement_cycle` JSON NULL COMMENT 'qualified_at 기준 지급 조건: payout_days, day_basis',
+  `refund_policy` JSON NULL COMMENT '저장·제공 전용 일수별 수수료율 목록(days, fee_rate_percent). 정산·환불 계산에 미적용',
+  `hold_policy` JSON NULL COMMENT '저장·제공 전용 보류 설정. 정산 판단·지급액 계산에 미적용',
+  `custom_fields` JSON NULL,
   `reviewed_by` BIGINT NULL,
   `reviewed_at` DATETIME(3) NULL,
   `created_at` DATETIME(3) NOT NULL,
-  `merchant_id` BIGINT NULL,
-  `scope_merchant_key` BIGINT GENERATED ALWAYS AS (IFNULL(merchant_id,0)) STORED NOT NULL,
+  `merchant_id` BIGINT NOT NULL,
   `status` VARCHAR(20) NOT NULL,
-  `effective_from` DATE NOT NULL,
-  `effective_to` DATE NULL,
-  `fee_bps` INT UNSIGNED NULL,
-  `terms` JSON NULL,
   PRIMARY KEY (`contract_id`),
-  UNIQUE KEY `uk_platform_merchant_contract_01` (platform_id,scope_merchant_key,contract_version),
-  KEY `idx_platform_merchant_contract_01` (platform_id,scope_merchant_key,status,effective_from),
-  CONSTRAINT `chk_platform_merchant_contract_01` CHECK (effective_to IS NULL OR effective_to > effective_from),
+  UNIQUE KEY `uk_platform_merchant_contract_01` (platform_id,merchant_id,contract_version),
+  KEY `idx_platform_merchant_contract_01` (platform_id,merchant_id,status),
   CONSTRAINT `chk_platform_merchant_contract_02` CHECK (fee_bps<=10000),
-  CONSTRAINT `chk_platform_merchant_contract_03` CHECK (status <> 'APPROVED' OR (reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND terms IS NOT NULL AND fee_bps IS NOT NULL)),
+  CONSTRAINT `chk_platform_merchant_contract_03` CHECK (status <> 'APPROVED' OR (reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND fee_bps IS NOT NULL AND recipients IS NOT NULL AND confirm_rule IS NOT NULL AND settlement_cycle IS NOT NULL AND custom_fields IS NOT NULL)),
   CONSTRAINT `chk_platform_merchant_contract_04` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED','RETIRED'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
@@ -502,21 +502,21 @@ CREATE TABLE `bank_interface_db`.`interface_platform` (
   `pg_id` VARCHAR(64) NOT NULL,
   `pg_merchant_id` VARCHAR(64) NOT NULL,
   `fund_account_id` BIGINT NULL,
-  `payout_delay_days` INT UNSIGNED NULL,
-  `payout_time` TIME NOT NULL,
-  `holiday_dates` JSON NOT NULL DEFAULT (JSON_ARRAY()),
+  `payout_delay_days` INT UNSIGNED NULL COMMENT '기존 일정 보관용. 현재 정산 일정 계산에 미사용',
+  `payout_time` TIME NULL COMMENT '기존 지급 시각 보관용(KST). 현재 계산에 미사용',
+  `holiday_dates` JSON NULL COMMENT '기존 제외 날짜 보관용. 현재 계산에 미사용',
   `policy_version` INT UNSIGNED NOT NULL,
   `status` VARCHAR(16) NOT NULL,
   `updated_at` DATETIME(3) NOT NULL,
-  `payout_day_unit` VARCHAR(16) NOT NULL,
-  `weekly_terms` JSON NULL,
+  `payout_day_unit` VARCHAR(16) NULL COMMENT '기존 일정 구분 보관용. 현재 계산은 계약 settlement_cycle 사용',
+  `weekly_terms` JSON NULL COMMENT '기존 주간 일정 보관용. 현재 계산에 미사용',
   PRIMARY KEY (`platform_id`),
   UNIQUE KEY `uk_interface_platform_01` (pg_id,pg_merchant_id),
   UNIQUE KEY `uk_interface_platform_02` (fund_account_id),
   CONSTRAINT `chk_interface_platform_01` CHECK (status IN ('DRAFT','ACTIVE','SUSPENDED')),
-  CONSTRAINT `chk_interface_platform_02` CHECK (payout_day_unit IN ('CALENDAR_DAY','BUSINESS_DAY','WEEKLY')),
+  CONSTRAINT `chk_interface_platform_02` CHECK (payout_day_unit IS NULL OR payout_day_unit IN ('CALENDAR_DAY','BUSINESS_DAY','WEEKLY')),
   CONSTRAINT `chk_interface_platform_03` CHECK (status<>'ACTIVE' OR fund_account_id IS NOT NULL),
-  CONSTRAINT `chk_interface_platform_04` CHECK ((payout_day_unit='WEEKLY' AND weekly_terms IS NOT NULL AND payout_delay_days IS NULL) OR (payout_day_unit<>'WEEKLY' AND payout_delay_days IS NOT NULL AND payout_delay_days BETWEEN 1 AND 365))
+  CONSTRAINT `chk_interface_platform_04` CHECK (payout_delay_days IS NULL OR payout_delay_days BETWEEN 1 AND 365)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_interface_db`.`interface_message` (
@@ -553,7 +553,6 @@ CREATE TABLE `bank_interface_db`.`interface_platform_order` (
   `currency` CHAR(3) NOT NULL,
   `order_status` VARCHAR(16) NOT NULL,
   `service_completed_at` DATETIME(3) NULL,
-  `contract_snapshot` JSON NOT NULL,
   `account_snapshot` JSON NOT NULL,
   `source_revision` INT UNSIGNED NOT NULL,
   `completion_event` VARCHAR(32) NULL,
@@ -677,7 +676,8 @@ CREATE TABLE `bank_core_db`.`core_deposit` (
   CONSTRAINT `chk_core_deposit_02` CHECK (account_id<>counter_account_id),
   CONSTRAINT `chk_core_deposit_03` CHECK (deposit_status<>'SUCCEEDED' OR deposited_at IS NOT NULL),
   CONSTRAINT `chk_core_deposit_04` CHECK (deposit_status IN ('PENDING','SUCCEEDED','FAILED')),
-  CONSTRAINT `chk_core_deposit_05` CHECK (reconciliation_status IN ('PENDING','MATCHED','MISMATCH'))
+  CONSTRAINT `chk_core_deposit_05` CHECK (reconciliation_status IN ('PENDING','MATCHED','MISMATCH')),
+  CONSTRAINT `chk_core_deposit_06` CHECK (reconciliation_status<>'MATCHED' OR deposit_status='SUCCEEDED')
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_core_db`.`core_transfer` (

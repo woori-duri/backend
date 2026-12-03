@@ -1,4 +1,4 @@
--- 7-1. DB명세서 기준 | MySQL 8.4 | 신규 빈 DB에 1회 실행
+-- 7-2. DB명세서 기준 | MySQL 8.4 | 신규 빈 DB에 1회 실행
 CREATE DATABASE IF NOT EXISTS `platform_db` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 USE `platform_db`;
 SET NAMES utf8mb4;
@@ -45,7 +45,6 @@ CREATE TABLE `platform_db`.`platform_trade` (
   `amount_krw` DECIMAL(19,0) NOT NULL,
   `status` VARCHAR(16) NOT NULL,
   `service_completed_at` DATETIME(3) NULL,
-  `contract_snapshot` JSON NOT NULL,
   `analysis_snapshot` JSON NULL,
   `source_revision` INT UNSIGNED NOT NULL,
   `created_at` DATETIME(3) NOT NULL,
