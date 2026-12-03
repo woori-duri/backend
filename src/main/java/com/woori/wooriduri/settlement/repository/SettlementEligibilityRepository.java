@@ -40,6 +40,19 @@ public class SettlementEligibilityRepository {
      * 기능: 미승인 항목과 주문·결제·계약 근거를 같은 트랜잭션에서 잠급니다.
      */
     public Optional<Facts> findLocked(long id) {
+        return findLocked(id, false);
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-03
+     * 기능: 승인 직전에 계산 완료 항목의 거래 근거를 잠금 조회하여 재검증합니다.
+     */
+    public Optional<Facts> findForApproval(long id) {
+        return findLocked(id, true);
+    }
+
+    private Optional<Facts> findLocked(long id, boolean includeCalculated) {
         return bank.query("""
             SELECT i.seller_settlement_item_id, tr.trade_status,
               o.source_revision = CAST(JSON_UNQUOTE(JSON_EXTRACT(tr.input_snapshot,'$.order_revision')) AS UNSIGNED)
@@ -70,7 +83,7 @@ public class SettlementEligibilityRepository {
             LEFT JOIN bank_settlement_db.platform_merchant_contract c ON c.contract_id=i.contract_id
             LEFT JOIN bank_settlement_db.settlement_refund rf ON rf.payment_record_id=p.payment_record_id
             WHERE i.seller_settlement_item_id=? AND i.approval_status='PENDING'
-              AND i.calculation_status<>'CALCULATED' AND i.contract_id IS NOT NULL
+              AND (? OR i.calculation_status<>'CALCULATED') AND i.contract_id IS NOT NULL
               AND i.eligibility_status<>'EXCLUDED'
               AND NOT EXISTS (SELECT 1 FROM bank_settlement_db.settlement_payout_instruction pi
                               WHERE pi.seller_settlement_item_id=i.seller_settlement_item_id)
@@ -82,7 +95,7 @@ public class SettlementEligibilityRepository {
                 rs.getString("order_status"), rs.getString("completion_event"),
                 rs.getObject("service_completed_at", LocalDateTime.class), rs.getObject("approved_at", LocalDateTime.class),
                 rs.getString("payment_status"), rs.getBoolean("canceled"), rs.getBoolean("held"),
-                rs.getString("refund_status")), id).stream().findFirst();
+                rs.getString("refund_status")), id, includeCalculated).stream().findFirst();
     }
 
     /**

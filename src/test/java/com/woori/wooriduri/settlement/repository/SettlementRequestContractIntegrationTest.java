@@ -27,6 +27,8 @@ class SettlementRequestContractIntegrationTest {
     @Autowired SettlementEligibilityRepository eligibility;
     @Autowired SettlementCalculationRepository calculation;
     @Autowired SettlementScheduleRepository schedule;
+    @Autowired SettlementApprovalRepository approval;
+    @Autowired SettlementPayoutCheckRepository payoutCheck;
     private long platform;
     private long merchant;
     private long template;
@@ -287,6 +289,177 @@ class SettlementRequestContractIntegrationTest {
             SELECT JSON_CONTAINS_PATH(input_snapshot,'all','$.contract_id','$.eligibility','$.calculation','$.schedule')
             FROM bank_settlement_db.seller_settlement_items WHERE seller_settlement_item_id=?
             """,Boolean.class,id));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-03
+     * 기능: 실제 DB 제약 아래 자동 승인·근거 저장·중복 승인 방지와 보류 처리를 검증합니다.
+     */
+    @Test
+    void approvesOnceAndHoldsInvalidItems() {
+        contract(merchant,"APPROVED","APPROVAL");
+        repository.insertPendingItems(platform,request);
+        long id=((Number)item().get("seller_settlement_item_id")).longValue();
+        var now=java.time.LocalDateTime.of(2026,12,3,1,0);
+        eligibility.save(eligibility.findLocked(id).orElseThrow(),"ELIGIBLE",null,now,now);
+        calculation.save(id,calculation.findLocked(id).orElseThrow(),
+            new java.math.BigDecimal("300"),new java.math.BigDecimal("9700"),now);
+        schedule.save(schedule.findLocked(id).orElseThrow(),now.toLocalDate(),now,now);
+        assertTrue(eligibility.findLocked(id).isEmpty());
+        assertTrue(eligibility.findForApproval(id).isPresent());
+        assertTrue(approval.findLocked(id).orElseThrow().evidenceValid());
+        assertEquals(1,approval.approve(id,now));
+        assertEquals("APPROVED",item().get("approval_status"));
+        assertEquals("AUTO",item().get("approval_mode"));
+        assertEquals(now,bank.queryForObject("SELECT approved_at FROM bank_settlement_db.seller_settlement_items WHERE seller_settlement_item_id=?",java.time.LocalDateTime.class,id));
+        assertEquals(0,approval.approve(id,now.plusDays(1)));
+        assertTrue(eligibility.findForApproval(id).isEmpty());
+        assertTrue(approval.findLocked(id).isEmpty());
+        approval.hold(id,"MUST_NOT_OVERWRITE",now);
+        assertEquals("APPROVED",item().get("approval_status"));
+        // 같은 테스트 트랜잭션 안에서 독립된 보류 경로를 확인합니다.
+        bank.update("UPDATE bank_settlement_db.seller_settlement_items SET approval_status='PENDING',approved_at=NULL,approval_mode=NULL WHERE seller_settlement_item_id=?",id);
+        approval.hold(id,"APPROVAL_AMOUNT_MISMATCH",now);
+        assertEquals("HELD",item().get("approval_status"));
+        assertEquals("APPROVAL_AMOUNT_MISMATCH",bank.queryForObject("""
+            SELECT JSON_UNQUOTE(JSON_EXTRACT(input_snapshot,'$.approval.reason'))
+            FROM bank_settlement_db.seller_settlement_items WHERE seller_settlement_item_id=?
+            """,String.class,id));
+        assertEquals(0,approval.approve(id,now));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-03
+     * 기능: 실제 DB에서 입금 미수신을 읽고 지급 검사 결과를 중복 없이 갱신하며 승인 변경도 재검사합니다.
+     */
+    @Test
+    void upsertsPayoutChecksWithoutChangingFundsOrApproval() {
+        long id=approvedPayoutItem();
+        var facts=payoutCheck.findLocked(id).orElseThrow();
+        assertTrue(facts.approved());
+        assertTrue(facts.due());
+        assertTrue(facts.tradeClear());
+        assertNull(facts.depositId());
+        assertTrue(!facts.depositMatched());
+        var now=java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
+        payoutCheck.save(facts,"WAITING","WAITING_DATA","INVALID","CLEAR","CLEAR",null,
+            "[\"FUND_WAITING_DATA\"]","{}",now);
+        payoutCheck.save(facts,"HELD","WAITING_DATA","INVALID","CLEAR","CLEAR",null,
+            "[\"RECIPIENT_ACCOUNT_INVALID\"]","{}",now);
+        assertEquals(1,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.payout_checks WHERE seller_settlement_item_id=?",Integer.class,id));
+        assertEquals("HELD",bank.queryForObject("SELECT payout_status FROM bank_settlement_db.payout_checks WHERE seller_settlement_item_id=?",String.class,id));
+        assertEquals("APPROVED",item().get("approval_status"));
+        bank.update("UPDATE bank_settlement_db.seller_settlement_items SET approval_status='HELD' WHERE seller_settlement_item_id=?",id);
+        assertTrue(payoutCheck.findAfter(id-1).contains(id));
+        assertTrue(!payoutCheck.findLocked(id).orElseThrow().approved());
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-03
+     * 기능: 완전한 합성 입금·명세·계좌로 지급 근거를 검증하고 잔액 변경 없이 가능 결과를 저장합니다.
+     */
+    @Test
+    void readsMatchedFundsAndVerifiedRecipientsWithoutReservingMoney() {
+        long id=approvedPayoutItem();
+        long source=syntheticCoreAccount("FUND",10000);
+        long counter=syntheticCoreAccount("EXTERNAL_CLEARING",0);
+        long merchantCore=syntheticCoreAccount("MERCHANT",0);
+        long platformCore=syntheticCoreAccount("PLATFORM",0);
+        long merchantAccount=syntheticSettlementAccount("MERCHANT",merchantCore);
+        long platformAccount=syntheticSettlementAccount("PLATFORM",platformCore);
+        bank.update("UPDATE bank_settlement_db.merchant SET settlement_account_id=? WHERE merchant_id=?",merchantAccount,merchant);
+        bank.update("UPDATE bank_settlement_db.platform SET settlement_account_id=? WHERE platform_id=?",platformAccount,platform);
+        String batchRef="PAYOUT-"+UUID.randomUUID();
+        long message=insert("""
+            INSERT INTO bank_interface_db.interface_message
+            (direction,peer_type,peer_id,message_type,external_id,payload,payload_hash,status,created_at)
+            VALUES ('IN','PG','TEST-PG','PG_BATCH',?,'{}',REPEAT('b',64),'APPLIED',UTC_TIMESTAMP(3))
+            """,batchRef);
+        String platformCode=bank.queryForObject("SELECT platform_code FROM bank_settlement_db.platform WHERE platform_id=?",String.class,platform);
+        long batch=insert("""
+            INSERT INTO bank_interface_db.interface_pg_batch
+            (message_id,pg_id,batch_id,platform_code,mid,account_ref,currency,declared_count,declared_amount)
+            VALUES (?,'TEST-PG',?,?,'TEST-MID','SYNTHETIC','KRW',1,10000)
+            """,message,batchRef,platformCode);
+        long deposit=insert("""
+            INSERT INTO bank_core_db.core_deposit
+            (external_deposit_id,pg_id,account_id,counter_account_id,amount,payload_hash,deposit_status,
+             deposited_at,bank_transaction_ref,manifest_message_id,reconciliation_status)
+            VALUES (?,'TEST-PG',?,?,10000,REPEAT('b',64),'SUCCEEDED',UTC_TIMESTAMP(3),?,?,'MATCHED')
+            """,batchRef,source,counter,batchRef,message);
+        long payment=bank.queryForObject("SELECT pg_payment_id FROM bank_settlement_db.trade_reconciliations WHERE trade_reconciliation_id=?",Long.class,trade);
+        bank.update("UPDATE bank_interface_db.interface_pg_payment SET deposit_id=?,allocated_amount=10000 WHERE payment_record_id=?",deposit,payment);
+        String paymentRef=bank.queryForObject("SELECT payment_id FROM bank_interface_db.interface_pg_payment WHERE payment_record_id=?",String.class,payment);
+        long batchItem=insert("""
+            INSERT INTO bank_interface_db.interface_pg_batch_item (batch_record_id,payment_id,statement_amount,statement_fee)
+            VALUES (?,?,10000,0)
+            """,batch,paymentRef);
+        insert("""
+            INSERT INTO bank_settlement_db.pg_deposit_reconciliations
+            (batch_record_id,statement_pg_payout_amount,verified_bank_deposit_amount,core_posted_amount,
+             deposit_status,source_evidence,checked_at,deposit_id)
+            VALUES (?,10000,10000,10000,'MATCHED','{}',UTC_TIMESTAMP(3),?)
+            """,batch,deposit);
+        insert("""
+            INSERT INTO bank_settlement_db.pg_settlement_reconciliations
+            (batch_item_id,calculated_pg_expected_amount,statement_pg_settlement_amount,calculated_pg_fee_amount,
+             statement_pg_fee_amount,status,input_snapshot,checked_at,payment_record_id)
+            VALUES (?,10000,10000,0,0,'MATCHED','{}',UTC_TIMESTAMP(3),?)
+            """,batchItem,payment);
+        var facts=payoutCheck.findLocked(id).orElseThrow();
+        assertTrue(facts.recipientValid());
+        assertTrue(facts.sourceAccountValid());
+        assertTrue(facts.depositMatched());
+        assertTrue(facts.paymentLinked());
+        assertEquals(new java.math.BigDecimal("10000"),facts.depositAvailable());
+        payoutCheck.save(facts,"PAYABLE","SUFFICIENT","VALID","CLEAR","CLEAR",facts.allocated(),"[]","{}",java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
+        assertEquals("PAYABLE",bank.queryForObject("SELECT payout_status FROM bank_settlement_db.payout_checks WHERE seller_settlement_item_id=?",String.class,id));
+        assertEquals(new java.math.BigDecimal("0"),bank.queryForObject("SELECT reserved_amount FROM bank_core_db.core_deposit WHERE deposit_id=?",java.math.BigDecimal.class,deposit));
+        assertEquals(new java.math.BigDecimal("10000"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,source));
+        assertEquals(0,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=?",Integer.class,id));
+        bank.update("UPDATE bank_core_db.core_account SET status='FROZEN' WHERE account_id=?",merchantCore);
+        assertTrue(!payoutCheck.findLocked(id).orElseThrow().recipientValid());
+        bank.update("UPDATE bank_settlement_db.pg_settlement_reconciliations SET status='MISMATCHED' WHERE batch_item_id=?",batchItem);
+        assertTrue(payoutCheck.findLocked(id).orElseThrow().reconciliationMismatch());
+        insert("""
+            INSERT INTO bank_settlement_db.settlement_payout_instruction
+            (seller_settlement_item_id,deposit_id,settlement_account_id,from_account_id,to_account_id,
+             recipient_type,amount,scheduled_at,status,created_at)
+            VALUES (?,?,?,?,?,'MERCHANT',9700,UTC_TIMESTAMP(3),'SCHEDULED',UTC_TIMESTAMP(3))
+            """,id,deposit,merchantAccount,source,merchantCore);
+        assertTrue(payoutCheck.findLocked(id).orElseThrow().duplicate());
+    }
+
+    private long approvedPayoutItem() {
+        contract(merchant,"APPROVED","PAYOUT-CHECK");
+        repository.insertPendingItems(platform,request);
+        long id=((Number)item().get("seller_settlement_item_id")).longValue();
+        var now=java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusDays(1);
+        eligibility.save(eligibility.findLocked(id).orElseThrow(),"ELIGIBLE",null,now,now);
+        calculation.save(id,calculation.findLocked(id).orElseThrow(),new java.math.BigDecimal("300"),new java.math.BigDecimal("9700"),now);
+        schedule.save(schedule.findLocked(id).orElseThrow(),now.toLocalDate(),now,now);
+        approval.approve(id,now);
+        return id;
+    }
+
+    private long syntheticCoreAccount(String owner,int balance) {
+        String ref="PAYOUT-TEST-"+UUID.randomUUID();
+        return insert("""
+            INSERT INTO bank_core_db.core_account
+            (owner_type,owner_ref,account_number,account_number_hmac,balance,held_balance,status,updated_at,holder_name)
+            VALUES (?,?,'SYNTHETIC',UNHEX(SHA2(?,256)),?,0,'ACTIVE',UTC_TIMESTAMP(3),'테스트 전용')
+            """,owner,ref,ref,balance);
+    }
+
+    private long syntheticSettlementAccount(String owner,long core) {
+        return insert("""
+            INSERT INTO bank_settlement_db.settlement_account
+            (owner_type,bank_code,bank_name,account_number,account_holder,is_verified,status,created_at,platform_id,merchant_id,core_account_id)
+            VALUES (?,'TEST','합성','SYNTHETIC','테스트 전용',1,'ACTIVE',UTC_TIMESTAMP(3),?,?,?)
+            """,owner,"PLATFORM".equals(owner)?platform:null,"MERCHANT".equals(owner)?merchant:null,core);
     }
 
     private Map<String, Object> item() {
