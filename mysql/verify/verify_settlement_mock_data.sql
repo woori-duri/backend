@@ -16,7 +16,7 @@ UNION ALL SELECT 'contract_states',COUNT(DISTINCT status),IF(COUNT(DISTINCT stat
 FROM bank_settlement_db.platform_merchant_contract
 UNION ALL SELECT 'platform_states',COUNT(DISTINCT status),IF(COUNT(DISTINCT status)=3,'PASS','FAIL')
 FROM bank_settlement_db.platform
-UNION ALL SELECT 'order_states',COUNT(DISTINCT status),IF(COUNT(DISTINCT status)=4,'PASS','FAIL')
+UNION ALL SELECT 'order_states',COUNT(DISTINCT status),IF(COUNT(DISTINCT status)=3,'PASS','FAIL')
 FROM platform_db.platform_trade
 UNION ALL SELECT 'pg_states',COUNT(DISTINCT status),IF(COUNT(DISTINCT status)=2,'PASS','FAIL')
 FROM pg_db.pg_transaction;
@@ -84,7 +84,9 @@ JOIN bank_settlement_db.platform p ON p.platform_id=i.platform_id
 LEFT JOIN pg_db.pg_merchant g ON g.platform_code COLLATE utf8mb4_0900_bin=p.platform_code
  AND g.pg_id COLLATE utf8mb4_0900_bin=i.pg_id AND g.pg_merchant_id COLLATE utf8mb4_0900_bin=i.pg_merchant_id
 LEFT JOIN bank_core_db.core_account a ON a.account_id=i.fund_account_id
-WHERE g.merchant_key IS NULL OR a.account_id IS NULL OR a.owner_type<>'FUND' OR a.owner_ref<>CAST(p.platform_id AS CHAR);
+WHERE g.merchant_key IS NULL
+ OR (NOT (i.status='DRAFT' AND i.fund_account_id IS NULL)
+     AND (a.account_id IS NULL OR a.owner_type<>'FUND' OR a.owner_ref<>CAST(p.platform_id AS CHAR)));
 
 SELECT 'source_bank_merchant_links',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
 FROM platform_db.platform_seller s JOIN platform_db.platform_company p USING(platform_key)
@@ -101,13 +103,15 @@ WHERE a.account_id IS NULL OR a.owner_type<>s.owner_type
 
 SELECT 'registered_account_owner_links',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
 FROM (
- SELECT p.platform_id owner_id,'PLATFORM' owner_type,p.settlement_account_id account_id
+ SELECT p.platform_id owner_id,'PLATFORM' owner_type,p.settlement_account_id account_id,p.status
  FROM bank_settlement_db.platform p
- UNION ALL SELECT m.merchant_id,'MERCHANT',m.settlement_account_id FROM bank_settlement_db.merchant m
+ UNION ALL SELECT m.merchant_id,'MERCHANT',m.settlement_account_id,m.status FROM bank_settlement_db.merchant m
 ) r LEFT JOIN bank_settlement_db.settlement_account s ON s.account_id=r.account_id
-WHERE s.account_id IS NULL OR s.owner_type<>r.owner_type
+-- 초안 등록은 계좌가 없을 수 있으며, 등록된 계좌의 소유자는 항상 검증한다.
+WHERE NOT (r.status='DRAFT' AND r.account_id IS NULL)
+ AND (s.account_id IS NULL OR s.owner_type<>r.owner_type
  OR (r.owner_type='PLATFORM' AND s.platform_id<>r.owner_id)
- OR (r.owner_type='MERCHANT' AND s.merchant_id<>r.owner_id);
+ OR (r.owner_type='MERCHANT' AND s.merchant_id<>r.owner_id));
 
 SELECT 'source_payment_references',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
 FROM platform_db.platform_trade t
@@ -122,9 +126,9 @@ SELECT 'pg_has_corresponding_order',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
 FROM pg_db.pg_transaction p LEFT JOIN platform_db.platform_trade t ON t.pg_id=p.pg_id AND t.pg_payment_id=p.payment_id
 WHERE t.trade_id IS NULL;
 
-SELECT 'only_air_phm_source_rows',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
-FROM platform_db.platform_trade t JOIN platform_db.platform_company p USING(platform_key)
-WHERE p.industry_code NOT IN ('AIR','PHM');
+SELECT 'six_industries_in_source_rows',COUNT(DISTINCT p.industry_code),
+ IF(COUNT(DISTINCT p.industry_code)=6,'PASS','FAIL')
+FROM platform_db.platform_trade t JOIN platform_db.platform_company p USING(platform_key);
 
 SELECT 'intentional_amount_mismatch',COUNT(*),IF(COUNT(*)=1,'PASS','FAIL')
 FROM platform_db.platform_trade t JOIN pg_db.pg_transaction p ON p.pg_id=t.pg_id AND p.payment_id=t.pg_payment_id
@@ -166,3 +170,101 @@ WITH cases AS (
  LEFT JOIN pg_db.pg_transaction g ON g.pg_id=t.pg_id AND g.payment_id=t.pg_payment_id
 )
 SELECT CONCAT('scenario_',outcome),COUNT(*),'PASS' FROM cases GROUP BY outcome;
+
+SELECT 'pg_source_count',COUNT(*),IF(COUNT(*)=10000,'PASS','FAIL') FROM pg_db.pg_transaction;
+SELECT 'platform_source_count',COUNT(*),IF(COUNT(*)=10000,'PASS','FAIL') FROM platform_db.platform_trade;
+SELECT 'pg_date_range',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM pg_db.pg_transaction
+WHERE approved_at < '2024-01-01' OR approved_at >= '2027-01-01';
+SELECT 'platform_date_range',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM platform_db.platform_trade
+WHERE created_at < '2024-01-01' OR created_at >= '2027-01-01'
+ OR service_completed_at < created_at OR service_completed_at >= '2027-01-01';
+SELECT 'woori_largest_card_issuer',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM
+ (SELECT source_attributes->>'$.card_issuer' issuer,COUNT(*) cnt FROM pg_db.pg_transaction GROUP BY issuer) c
+WHERE issuer<>'WOORI' AND cnt >= (SELECT COUNT(*) FROM pg_db.pg_transaction WHERE source_attributes->>'$.card_issuer'='WOORI');
+
+-- 기존 1,000건의 취소는 과거 최종 상태로 정리되어 모두 환불 완료여야 한다.
+SELECT 'additional_canceled_payments',COUNT(*),IF(COUNT(*)=1000,'PASS','FAIL')
+FROM pg_db.pg_transaction WHERE transaction_id BETWEEN 30000 AND 30999 AND status='CANCELED';
+SELECT 'additional_canceled_trades',COUNT(*),IF(COUNT(*)=1000,'PASS','FAIL')
+FROM platform_db.platform_trade WHERE trade_id BETWEEN 30000 AND 30999 AND status='CANCELED' AND cancel_status='CONFIRMED';
+SELECT 'additional_refund_distribution',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM (
+ SELECT customer_refund_status, COUNT(*) cnt FROM pg_db.pg_transaction
+ WHERE transaction_id BETWEEN 30000 AND 30999 GROUP BY customer_refund_status
+ HAVING COUNT(*) <> CASE customer_refund_status WHEN 'SUCCEEDED' THEN 1000 ELSE -1 END
+) invalid_distribution;
+
+-- 항공·의약 플랫폼 확장 및 추가 거래 검증.
+SELECT 'expanded_air_phm_platform_counts',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM (
+ SELECT industry_code,COUNT(*) cnt FROM platform_db.platform_company
+ WHERE industry_code IN ('AIR','PHM') GROUP BY industry_code HAVING COUNT(*)<>5
+) invalid_counts;
+SELECT 'additional_air_phm_trade_counts',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM (
+ SELECT c.industry_code,COUNT(*) cnt FROM platform_db.platform_trade t
+ JOIN platform_db.platform_company c USING(platform_key)
+ WHERE t.trade_id BETWEEN 40000 AND 43999 GROUP BY c.industry_code HAVING COUNT(*)<>2000
+) invalid_counts;
+SELECT 'additional_air_phm_total',COUNT(*),IF(COUNT(*)=4000,'PASS','FAIL')
+FROM platform_db.platform_trade WHERE trade_id BETWEEN 40000 AND 43999;
+SELECT 'additional_air_phm_amount_variety',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM (
+ SELECT c.industry_code FROM platform_db.platform_trade t
+ JOIN platform_db.platform_company c USING(platform_key)
+ WHERE t.trade_id BETWEEN 40000 AND 43999 GROUP BY c.industry_code
+ HAVING COUNT(DISTINCT t.amount_krw)<1900 OR MIN(t.amount_krw)<=0
+) insufficient_variety;
+
+-- 1. 한국시간 결제 요일·시간 다양성: 기존 8,000건 모두에 적용한다.
+SELECT 'payment_weekday_and_hour_variety',COUNT(DISTINCT DAYOFWEEK(approved_at + INTERVAL 9 HOUR)),
+ IF(COUNT(DISTINCT DAYOFWEEK(approved_at + INTERVAL 9 HOUR))=7
+ AND COUNT(DISTINCT HOUR(approved_at + INTERVAL 9 HOUR))=24,'PASS','FAIL')
+FROM pg_db.pg_transaction WHERE transaction_id<50000;
+
+-- 2. 항공 거래의 명절 전후·연휴·여름휴가 집중도(합성 모델).
+SELECT 'air_holiday_and_summer_share_percent',ROUND(100*AVG(DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-02-05' AND '2024-02-12' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-09-11' AND '2024-09-18' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-01-23' AND '2025-01-30' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-09-30' AND '2025-10-09' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-02-11' AND '2026-02-18' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-09-20' AND '2026-09-27' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-05-02' AND '2024-05-06' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-10-02' AND '2024-10-06' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-05-01' AND '2025-05-06' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-06-05' AND '2025-06-08' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-08-13' AND '2025-08-17' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-02-26' AND '2026-03-02' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-05-21' AND '2026-05-25' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-08-13' AND '2026-08-17' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-10-01' AND '2026-10-05' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-10-07' AND '2026-10-11' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-12-23' AND '2026-12-27' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-07-20' AND '2024-08-18' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-07-20' AND '2025-08-18' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-07-20' AND '2026-08-18'),2),
+ IF(AVG(DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-02-05' AND '2024-02-12' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-09-11' AND '2024-09-18' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-01-23' AND '2025-01-30' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-09-30' AND '2025-10-09' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-02-11' AND '2026-02-18' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-09-20' AND '2026-09-27' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-05-02' AND '2024-05-06' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-10-02' AND '2024-10-06' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-05-01' AND '2025-05-06' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-06-05' AND '2025-06-08' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-08-13' AND '2025-08-17' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-02-26' AND '2026-03-02' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-05-21' AND '2026-05-25' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-08-13' AND '2026-08-17' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-10-01' AND '2026-10-05' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-10-07' AND '2026-10-11' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-12-23' AND '2026-12-27' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2024-07-20' AND '2024-08-18' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2025-07-20' AND '2025-08-18' OR DATE(t.approved_at + INTERVAL 9 HOUR) BETWEEN '2026-07-20' AND '2026-08-18')>=0.75,'PASS','FAIL')
+FROM pg_db.pg_transaction t JOIN pg_db.pg_merchant m USING(merchant_key)
+WHERE m.platform_code LIKE 'PLT-AIR-%' AND t.transaction_id<50000;
+
+-- 3. 2026-12-01 00:00:00 ~ 12-09 00:00:00 KST, 기존 1,000 + 추가 1,000건.
+SELECT 'december_payment_count_kst',COUNT(*),IF(COUNT(*)=2000,'PASS','FAIL')
+FROM pg_db.pg_transaction WHERE approved_at>='2026-11-30 15:00:00' AND approved_at<'2026-12-08 15:00:00';
+SELECT 'december_trade_count_kst',COUNT(*),IF(COUNT(*)=2000,'PASS','FAIL')
+FROM platform_db.platform_trade WHERE created_at>='2026-11-30 15:00:00' AND created_at<'2026-12-08 15:00:00';
+SELECT 'december_daily_count_and_hours',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM (
+ SELECT DATE(approved_at + INTERVAL 9 HOUR) local_day,COUNT(*) cnt FROM pg_db.pg_transaction
+ WHERE approved_at>='2026-11-30 15:00:00' AND approved_at<'2026-12-08 15:00:00'
+ GROUP BY local_day HAVING COUNT(*) <> CASE DAY(local_day) WHEN 1 THEN 205 WHEN 2 THEN 285 WHEN 3 THEN 195 WHEN 4 THEN 305 WHEN 5 THEN 235 WHEN 6 THEN 295 WHEN 7 THEN 215 WHEN 8 THEN 265 END
+ OR COUNT(DISTINCT HOUR(approved_at + INTERVAL 9 HOUR))<>24
+) invalid_days;
+SELECT 'december_new_rows',COUNT(*),IF(COUNT(*)=1000,'PASS','FAIL')
+FROM pg_db.pg_transaction WHERE transaction_id BETWEEN 50000 AND 50999;
+SELECT 'pg_cancel_time_order',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM pg_db.pg_transaction
+WHERE cancel_requested_at<approved_at OR canceled_at<approved_at OR canceled_at<cancel_requested_at;
+SELECT 'platform_cancel_time_order',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM platform_db.platform_trade
+WHERE cancel_requested_at<created_at;
+
+-- 4. 최근 기간은 보존하고 과거 결제·주문만 최종 상태로 정리한다.
+SELECT 'legacy_pg_batch_and_final_refund_state',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
+FROM pg_db.pg_transaction
+WHERE (approved_at<'2026-11-30 15:00:00' OR approved_at>='2026-12-08 15:00:00')
+ AND (batch_id IS NULL OR batch_id NOT LIKE 'LEGACY-%'
+      OR (status='CANCELED' AND (customer_refund_status<>'SUCCEEDED' OR canceled_at IS NULL))
+      OR (status='APPROVED' AND (customer_refund_status<>'NONE' OR cancel_id IS NOT NULL OR platform_cancel_request_id IS NOT NULL)));
+SELECT 'legacy_platform_final_state',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
+FROM platform_db.platform_trade
+WHERE (created_at<'2026-11-30 15:00:00' OR created_at>='2026-12-08 15:00:00')
+ AND (status NOT IN ('COMPLETED','CANCELED') OR hold_status<>'CLEAR'
+      OR (status='CANCELED' AND cancel_status<>'CONFIRMED')
+      OR (status='COMPLETED' AND cancel_status<>'NONE'));
+SELECT 'legacy_has_no_refund_request_to_collect',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
+FROM platform_db.platform_trade
+WHERE (created_at<'2026-11-30 15:00:00' OR created_at>='2026-12-08 15:00:00') AND cancel_status='REQUESTED';
+SELECT 'no_fabricated_pg_remittance',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM pg_db.pg_outbox
+WHERE message_type IN ('PG_DEPOSIT','PG_REMITTANCE_COMPLETED');
+SELECT 'no_fabricated_pg_funding_transactions',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM pg_db.pg_fund_transaction;
+SELECT 'no_fabricated_pg_funding_balance',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM pg_db.pg_funding_account WHERE balance<>0;
+SELECT 'additional_december_pairs',COUNT(*),IF(COUNT(*)=1000,'PASS','FAIL')
+FROM pg_db.pg_transaction p JOIN platform_db.platform_trade t
+ ON t.pg_id=p.pg_id AND t.pg_payment_id=p.payment_id AND t.amount_krw=p.amount_krw
+WHERE p.transaction_id BETWEEN 60000 AND 60999 AND t.trade_id BETWEEN 60000 AND 60999
+ AND p.approved_at>='2026-11-30 15:00:00' AND p.approved_at<'2026-12-08 15:00:00'
+ AND t.created_at>='2026-11-30 15:00:00' AND t.created_at<'2026-12-08 15:00:00';

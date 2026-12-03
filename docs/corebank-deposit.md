@@ -37,7 +37,7 @@ reconciliation_status는 PENDING, 예약·지급·반환 누적액은 처음에 
 
 ## DB 확장과 설치
 
-은행 기본 스키마 `mysql/init/bank/01_schema_bank_db.sql`에 계정계 요청 테이블 3개가 포함된다.
+은행 기본 스키마 `mysql/init/bank/init.sql`에 계정계 요청 테이블 3개가 포함된다.
 `core_deposit_request`의 actor_hash/key_hash는 주체와 요청 키의 해시다. 비밀번호나 Bearer 토큰 원문은 저장하지 않는다.
 입금과 요청 키 연결은 같은 트랜잭션이며 실패한 작업의 키 행도 롤백된다.
 
