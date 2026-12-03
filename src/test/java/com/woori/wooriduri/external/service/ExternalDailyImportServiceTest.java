@@ -117,7 +117,7 @@ class ExternalDailyImportServiceTest {
         order.verify(trades).recheckOpenPayments();
         order.verify(batches).collect();
         order.verify(remittances).collect();
-        order.verify(refunds).collectRequests();
+        order.verify(refunds).collectRequests(any());
         order.verify(refunds).collectResults();
         order.verify(replies).enqueue();
         order.verify(delivery).deliver();
@@ -128,7 +128,7 @@ class ExternalDailyImportServiceTest {
     void failedStepIsReportedAndLaterStepsStillRun() {
         when(trades.collectNewOrders(eq(100L), any())).thenThrow(new IllegalStateException("원천 조회 실패"));
         when(trades.recheckOpenOrders()).thenThrow(new IllegalStateException("원천 조회 실패"));
-        doThrow(new IllegalStateException("원천 조회 실패")).when(refunds).collectRequests();
+        doThrow(new IllegalStateException("원천 조회 실패")).when(refunds).collectRequests(any());
 
         var response = service(true).collect(AS_OF_KST);
 

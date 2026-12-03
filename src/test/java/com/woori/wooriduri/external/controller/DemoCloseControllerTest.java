@@ -1,6 +1,6 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-02
+ * 날짜: 2026-12-03
  * 기능: 시연 버튼 API가 PG 마감·대외계 수집 결과를 JSON으로 돌려주고 입력 오류와 중복 실행을 400·409로 응답하는지 검증합니다.
  */
 package com.woori.wooriduri.external.controller;
@@ -12,6 +12,7 @@ import java.util.List;
 
 import com.woori.wooriduri.external.dto.CollectStepResponse;
 import com.woori.wooriduri.external.dto.ExternalCollectResponse;
+import com.woori.wooriduri.external.service.DemoFlowService;
 import com.woori.wooriduri.external.service.ExternalDailyImportService;
 import com.woori.wooriduri.external.service.ExternalJobBusyException;
 import com.woori.wooriduri.external.service.MockPgSettlementService;
@@ -32,7 +33,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DemoCloseControllerTest {
     private final MockPgSettlementService mockPg = mock(MockPgSettlementService.class);
     private final ExternalDailyImportService daily = mock(ExternalDailyImportService.class);
-    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new DemoCloseController(mockPg, daily)).build();
+    // 시연 모드가 꺼진 기본 상태에서는 순서 검사 없이 기존처럼 바로 실행한다.
+    private final DemoFlowService flow = new DemoFlowService(false, false, false, null, null, daily);
+    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new DemoCloseController(mockPg, daily, flow, null)).build();
 
     @Test
     void closesPgDayAndReturnsBatches() throws Exception {
@@ -46,6 +49,13 @@ class DemoCloseControllerTest {
             .andExpect(jsonPath("$.amount").value("412000"))
             .andExpect(jsonPath("$.items[0].batchId").value("PGB-20261204-PG-002-MID-DLV-001"))
             .andExpect(jsonPath("$.items[0].payments").value(3));
+    }
+
+    @Test
+    void startIsRejectedWhenDemoModeIsOff() throws Exception {
+        mvc.perform(post("/api/demo/start").contentType(MediaType.APPLICATION_JSON).content("{\"date\":\"2026-12-01\"}"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("DEMO_DISABLED"));
     }
 
     @Test

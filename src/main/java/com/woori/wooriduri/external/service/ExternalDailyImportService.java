@@ -1,6 +1,6 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-02
+ * 날짜: 2026-12-04
  * 기능: 지정한 기준 시각으로 거래 신규분·미완료 변경, PG 정산명세·송금, 환불 요청·결과·회신을 차례로 수집하고 단계별 결과를 돌려줍니다.
  */
 package com.woori.wooriduri.external.service;
@@ -45,7 +45,7 @@ public class ExternalDailyImportService {
             PgBatchImportService batches, PgRemittanceImportService remittances, PgBatchReadinessService readiness,
             ExternalRefundImportService refunds, ExternalRefundReplyService replies,
             ExternalRefundDeliveryService delivery, MockPgCustomerRefundService mockPgRefund,
-            @Value("${app.external.mock-pg-refund.enabled:false}") boolean mockPgRefundEnabled) {
+            @Value("${app.external.mock-pg-refund.enabled:${app.demo.enabled:false}}") boolean mockPgRefundEnabled) {
         this.trades = trades;
         this.checkpoints = checkpoints;
         this.batches = batches;
@@ -92,7 +92,7 @@ public class ExternalDailyImportService {
                     "계정계 입금 접수(재수집 포함) " + result.accepted() + ", 처리 불가 " + result.rejected());
             }));
             // 환불은 원결제·주문과 송금 반영 여부를 참조하므로 거래·송금 수집 뒤에 처리한다.
-            steps.add(step("REFUND_REQUEST", () -> { refunds.collectRequests(); return CollectStepResponse.ok("REFUND_REQUEST", null, "취소 요청 수집"); }));
+            steps.add(step("REFUND_REQUEST", () -> { refunds.collectRequests(nowUtc); return CollectStepResponse.ok("REFUND_REQUEST", null, "취소 요청 수집"); }));
             steps.add(step("REFUND_RESULT", () -> { refunds.collectResults(); return CollectStepResponse.ok("REFUND_RESULT", null, "환불 결과 수집"); }));
             steps.add(step("REFUND_REPLY", () -> { replies.enqueue(); return CollectStepResponse.ok("REFUND_REPLY", null, "환불 회신 생성"); }));
             steps.add(step("REFUND_DELIVERY", () -> {
