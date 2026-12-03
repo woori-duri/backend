@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 승인 정산의 지급 시각·수취 계좌·입금 대사·재원을 검증하고 결과를 기록합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -87,34 +87,40 @@ public class SettlementPayoutCheckService {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
-     * 기능: 승인 항목과 이전 검사 항목을 재검증해 유일한 지급 검사 결과를 갱신합니다.
+     * 날짜: 2026-12-04
+     * 기능: 최대 백 건을 한 트랜잭션에서 잠금 재검증하고 결과를 묶음 저장하며 실패한 묶음은 롤백합니다.
      */
     public Result checkPending() {
-        long after = 0;
+        long after=0;
         int payable=0,waiting=0,held=0,excluded=0;
         while (true) {
-            var ids = repository.findAfter(after);
+            var ids=repository.findAfter(after);
             if (ids.isEmpty()) return new Result(payable,waiting,held,excluded);
-            for (long id : ids) {
-                String status = transaction.execute(tx -> {
-                    var facts = repository.findLocked(id);
-                    if (facts.isEmpty()) return "SKIPPED";
-                    var f = facts.get();
-                    if (f.payoutDate()==null || f.sellerAmount()==null) return "SKIPPED";
-                    var decision = decide(f);
-                    var now = LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
-                    repository.save(f,decision.status(),decision.fund(),decision.seller(),decision.duplicate(),decision.hold(),
-                        decision.available(),json.writeValueAsString(decision.reasons()),
-                        json.writeValueAsString(Map.of("facts",f,"result",decision)),now);
-                    return decision.status();
-                });
-                if ("PAYABLE".equals(status)) payable++;
-                if ("WAITING".equals(status)) waiting++;
-                if ("HELD".equals(status)) held++;
-                if ("EXCLUDED".equals(status)) excluded++;
+            Result page=transaction.execute(tx -> {
+                var rows=new ArrayList<SettlementPayoutCheckRepository.Update>();
+                int pagePayable=0,pageWaiting=0,pageHeld=0,pageExcluded=0;
+                for (var facts : repository.findAllLocked(ids)) {
+                    if (facts.payoutDate()==null || facts.sellerAmount()==null) continue;
+                    var decision=decide(facts);
+                    var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
+                    rows.add(new SettlementPayoutCheckRepository.Update(facts,decision.status(),decision.fund(),decision.seller(),
+                        decision.duplicate(),decision.hold(),decision.available(),json.writeValueAsString(decision.reasons()),
+                        json.writeValueAsString(Map.of("facts",facts,"result",decision)),now));
+                    switch (decision.status()) {
+                        case "PAYABLE" -> pagePayable++;
+                        case "WAITING" -> pageWaiting++;
+                        case "HELD" -> pageHeld++;
+                        case "EXCLUDED" -> pageExcluded++;
+                        default -> throw new IllegalStateException("지급 검사 결과 오류");
+                    }
+                }
+                repository.saveAll(rows);
+                return new Result(pagePayable,pageWaiting,pageHeld,pageExcluded);
+            });
+            if (page!=null) {
+                payable+=page.payable(); waiting+=page.waiting(); held+=page.held(); excluded+=page.excluded();
             }
-            after = ids.getLast();
+            after=ids.getLast();
         }
     }
 }

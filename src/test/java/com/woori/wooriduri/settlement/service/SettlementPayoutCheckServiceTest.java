@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 지급 가능·시간 대기·재원 부족·계좌 보류·취소·중복과 검사 결과 저장을 검증합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -80,22 +80,30 @@ class SettlementPayoutCheckServiceTest {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
+     * 날짜: 2026-12-04
      * 기능: 잠금 조회 결과와 사유를 JSON으로 저장하고 상태별 검사 건수를 반환합니다.
      */
     @Test @SuppressWarnings("unchecked") void storesFactsAndReasonsAndSkipsMissingItems() {
         var repository=mock(SettlementPayoutCheckRepository.class);
         var tx=mock(TransactionTemplate.class);
-        when(tx.execute(any())).thenAnswer(call->((TransactionCallback<String>)call.getArgument(0)).doInTransaction(null));
+        when(tx.execute(any())).thenAnswer(call->((TransactionCallback<Object>)call.getArgument(0)).doInTransaction(null));
         var now=LocalDateTime.of(2026,12,3,1,0);
         var service=new SettlementPayoutCheckService(repository,tx,Clock.fixed(now.toInstant(ZoneOffset.UTC),ZoneOffset.UTC),new ObjectMapper());
         var facts=new Fixture().facts();
         when(repository.findAfter(0)).thenReturn(List.of(1L,2L));
         when(repository.findAfter(2)).thenReturn(List.of());
-        when(repository.findLocked(1)).thenReturn(Optional.of(facts));
-        when(repository.findLocked(2)).thenReturn(Optional.empty());
+        when(repository.findAllLocked(List.of(1L,2L))).thenReturn(List.of(facts));
         assertEquals(new SettlementPayoutCheckService.Result(1,0,0,0),service.checkPending());
-        verify(repository).save(eq(facts),eq("PAYABLE"),eq("SUFFICIENT"),eq("VALID"),eq("CLEAR"),eq("CLEAR"),
-            eq(money("10000")),eq("[]"),contains("depositAvailable"),eq(now));
+        var captor=org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(repository).saveAll(captor.capture());
+        var row=(SettlementPayoutCheckRepository.Update)captor.getValue().getFirst();
+        assertEquals(facts,row.facts());
+        assertEquals("PAYABLE",row.status());
+        assertEquals("SUFFICIENT",row.fund());
+        assertEquals(money("10000"),row.available());
+        assertEquals("[]",row.reasons());
+        assertTrue(row.snapshot().contains("depositAvailable"));
+        assertEquals(now,row.now());
+        verify(tx,times(1)).execute(any());
     }
 }

@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 거래 자격과 계산 금액·지급 일정을 재검증한 후 정산을 자동 승인합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -70,36 +70,35 @@ public class SettlementApprovalService {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
-     * 기능: 미승인 항목별 트랜잭션에서 최신 자격과 계산 근거를 검증하고 자동 승인·보류합니다.
+     * 날짜: 2026-12-04
+     * 기능: 최대 백 건을 한 트랜잭션에서 잠금 재검증하고 결과를 묶음 저장하며 실패한 묶음은 롤백합니다.
      */
     public Result approvePending() {
-        long after = 0;
-        int approved = 0;
-        int held = 0;
+        long after=0;
+        int approved=0,held=0;
         while (true) {
-            var ids = repository.findAfter(after);
+            var ids=repository.findAfter(after);
             if (ids.isEmpty()) return new Result(approved,held);
-            for (long id : ids) {
-                String outcome = transaction.execute(tx -> {
-                    var facts = eligibility.findForApproval(id);
-                    if (facts.isEmpty()) return "SKIPPED";
-                    var input = repository.findLocked(id);
-                    if (input.isEmpty()) return "SKIPPED";
-                    var now = LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
-                    var decision = SettlementEligibilityService.decide(facts.get(),now);
-                    String reason = "ELIGIBLE".equals(decision.status())
-                        ? validate(input.get(),decision.qualifiedAt()) : decision.reason();
-                    if (reason!=null) {
-                        repository.hold(id,reason,now);
-                        return "HELD";
-                    }
-                    return repository.approve(id,now)==1 ? "APPROVED" : "SKIPPED";
-                });
-                if ("APPROVED".equals(outcome)) approved++;
-                if ("HELD".equals(outcome)) held++;
-            }
-            after = ids.getLast();
+            Result page=transaction.execute(tx -> {
+                var facts=eligibility.findAllForApproval(ids).stream().collect(
+                    java.util.stream.Collectors.toMap(f -> f.id(),f -> f));
+                var approvals=new java.util.ArrayList<SettlementApprovalRepository.Approval>();
+                var holds=new java.util.ArrayList<SettlementApprovalRepository.Hold>();
+                var protectedIds=ids.stream().filter(facts::containsKey).toList();
+                for (var input : repository.findAllLocked(protectedIds)) {
+                    var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
+                    var decision=SettlementEligibilityService.decide(facts.get(input.id()),now);
+                    String reason="ELIGIBLE".equals(decision.status())
+                        ? validate(input,decision.qualifiedAt()) : decision.reason();
+                    if (reason!=null) holds.add(new SettlementApprovalRepository.Hold(input.id(),reason,now));
+                    else approvals.add(new SettlementApprovalRepository.Approval(input.id(),now));
+                }
+                repository.holdAll(holds);
+                int count=repository.approveAll(approvals);
+                return new Result(count,holds.size());
+            });
+            if (page!=null) { approved+=page.approved(); held+=page.held(); }
+            after=ids.getLast();
         }
     }
 }

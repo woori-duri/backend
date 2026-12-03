@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 승인 전 금액·계약·일정 재검증과 거래 취소·중복 승인 방지를 검증합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -21,7 +21,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SettlementApprovalServiceTest {
     private final LocalDateTime now=LocalDateTime.of(2026,12,3,1,0);
     private Input input(boolean evidence,String seller,String cycle,LocalDateTime qualified,LocalDateTime scheduled) {
-        return new Input(1,1,"V1",new BigDecimal("10000"),300,new BigDecimal("10000"),
+        return input(1,evidence,seller,cycle,qualified,scheduled);
+    }
+    private Input input(long id,boolean evidence,String seller,String cycle,LocalDateTime qualified,LocalDateTime scheduled) {
+        return new Input(id,1,"V1",new BigDecimal("10000"),300,new BigDecimal("10000"),
             new BigDecimal("300"),seller==null ? null : new BigDecimal(seller),new BigDecimal("300"),
             BigDecimal.ZERO,BigDecimal.ZERO,qualified,LocalDate.of(2026,12,3),scheduled,cycle,evidence);
     }
@@ -45,14 +48,14 @@ class SettlementApprovalServiceTest {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
+     * 날짜: 2026-12-04
      * 기능: 정상 거래만 승인하고 취소 거래는 보류하며 동시 승인된 항목은 건너뜁니다.
      */
     @Test @SuppressWarnings("unchecked") void approvesOnlyRevalidatedItems() {
         var repository=mock(SettlementApprovalRepository.class);
         var eligibility=mock(SettlementEligibilityRepository.class);
         var tx=mock(TransactionTemplate.class);
-        when(tx.execute(any())).thenAnswer(call->((TransactionCallback<String>)call.getArgument(0)).doInTransaction(null));
+        when(tx.execute(any())).thenAnswer(call->((TransactionCallback<Object>)call.getArgument(0)).doInTransaction(null));
         var service=new SettlementApprovalService(repository,eligibility,tx,Clock.fixed(now.toInstant(ZoneOffset.UTC),ZoneOffset.UTC));
         when(repository.findAfter(0)).thenReturn(List.of(1L,2L,3L));
         when(repository.findAfter(3)).thenReturn(List.of());
@@ -60,16 +63,15 @@ class SettlementApprovalServiceTest {
             "PAID",null,null,now.minusDays(1),"APPROVED",false,false,null);
         var canceled=new Facts(2,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","0",
             "CANCELED",null,null,now.minusDays(1),"CANCELED",true,false,null);
-        when(eligibility.findForApproval(1)).thenReturn(Optional.of(normal));
-        when(eligibility.findForApproval(2)).thenReturn(Optional.of(canceled));
-        when(eligibility.findForApproval(3)).thenReturn(Optional.empty());
-        when(repository.findLocked(1)).thenReturn(Optional.of(input(true,"9700",cycle(),now.minusDays(1),now)));
-        when(repository.findLocked(2)).thenReturn(Optional.of(input(true,"9700",cycle(),now.minusDays(1),now)));
-        when(repository.approve(1,now)).thenReturn(1);
+        when(eligibility.findAllForApproval(List.of(1L,2L,3L))).thenReturn(List.of(normal,canceled));
+        when(repository.findAllLocked(List.of(1L,2L))).thenReturn(List.of(
+            input(true,"9700",cycle(),now.minusDays(1),now),input(2,true,"9700",cycle(),now.minusDays(1),now)));
+        when(repository.approveAll(List.of(new SettlementApprovalRepository.Approval(1,now)))).thenReturn(1);
         assertEquals(new SettlementApprovalService.Result(1,1),service.approvePending());
-        verify(repository).hold(2,"TRADE_CANCELED_OR_REFUNDED",now);
-        verify(repository,never()).approve(eq(2L),any());
-        verify(repository,never()).findLocked(3);
-        verify(eligibility,never()).save(any(),any(),any(),any(),any());
+        verify(repository).holdAll(List.of(new SettlementApprovalRepository.Hold(2,"TRADE_CANCELED_OR_REFUNDED",now)));
+        verify(repository).approveAll(List.of(new SettlementApprovalRepository.Approval(1,now)));
+        verify(repository).findAllLocked(List.of(1L,2L));
+        verify(eligibility,never()).saveAll(anyList());
+        verify(tx,times(1)).execute(any());
     }
 }

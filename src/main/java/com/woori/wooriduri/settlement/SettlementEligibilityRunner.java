@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
- * 기능: 실행 옵션이 켜지면 기존 정산 항목의 계약별 자격 판정과 대상 항목의 금액·지급 예정일 계산·자동 승인과 지급 가능 여부 검증을 수행합니다.
+ * 날짜: 2026-12-04
+ * 기능: 정산 항목의 자격·계산·일정·승인·지급 검사를 묶음 실행하고 단계별 소요 시간을 기록합니다.
  */
 package com.woori.wooriduri.settlement;
 
@@ -38,21 +38,36 @@ public class SettlementEligibilityRunner implements ApplicationRunner {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
+     * 날짜: 2026-12-04
      * 기능: 기존 정산 항목의 자격 판정 후 금액과 지급 예정일 계산 후 자동 승인과 지급 가능 여부 검증을 수행하고 건수를 기록합니다.
      */
     @Override
     public void run(ApplicationArguments args) {
-        int checked = service.evaluatePending();
+        int checked = timed("정산 자격 판정", service::evaluatePending);
         log.info("정산 자격 판정 완료: {}건", checked);
-        int calculated = calculation.calculatePending();
+        int calculated = timed("정산 금액 계산", calculation::calculatePending);
         log.info("정산 금액 계산 완료: {}건", calculated);
-        int scheduled = schedule.schedulePending();
+        int scheduled = timed("정산 지급 예정일 계산", schedule::schedulePending);
         log.info("정산 지급 예정일 계산 완료: {}건", scheduled);
-        var result = approval.approvePending();
+        var result = timed("정산 승인", approval::approvePending);
         log.info("정산 승인 완료: 승인 {}건, 보류 {}건", result.approved(), result.held());
-        var checks = payoutCheck.checkPending();
+        var checks = timed("지급 가능 여부 검증", payoutCheck::checkPending);
         log.info("지급 가능 여부 검증 완료: 가능 {}건, 대기 {}건, 보류 {}건, 제외 {}건",
             checks.payable(), checks.waiting(), checks.held(), checks.excluded());
     }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 각 단계의 성공·실패 시 소요 시간을 기록해 실제 DB 병목을 구분합니다.
+     */
+    private <T> T timed(String stage, java.util.function.Supplier<T> action) {
+        long started=System.nanoTime();
+        try {
+            return action.get();
+        } finally {
+            log.info("{} 소요 시간: {}ms",stage,(System.nanoTime()-started)/1_000_000);
+        }
+    }
+
 }

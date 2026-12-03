@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
- * 기능: 정산 자격 심사의 근거를 잠금 조회하고 판정 결과를 저장합니다.
+ * 날짜: 2026-12-04
+ * 기능: 정산 자격 근거를 묶음 잠금 조회하고 상태와 계약 스냅샷을 일괄 저장합니다.
  */
 package com.woori.wooriduri.settlement.repository;
 
@@ -30,8 +30,8 @@ public class SettlementEligibilityRepository {
               AND i.eligibility_status <> 'EXCLUDED'
               AND NOT EXISTS (SELECT 1 FROM bank_settlement_db.settlement_payout_instruction p
                               WHERE p.seller_settlement_item_id = i.seller_settlement_item_id)
-            ORDER BY i.seller_settlement_item_id LIMIT 250
-            """, Long.class, after);
+            ORDER BY i.seller_settlement_item_id LIMIT
+            """ + SettlementBatch.SIZE, Long.class, after);
     }
 
     /**
@@ -40,7 +40,7 @@ public class SettlementEligibilityRepository {
      * 기능: 미승인 항목과 주문·결제·계약 근거를 같은 트랜잭션에서 잠급니다.
      */
     public Optional<Facts> findLocked(long id) {
-        return findLocked(id, false);
+        return findLocked(List.of(id), false).stream().findFirst();
     }
 
     /**
@@ -49,10 +49,21 @@ public class SettlementEligibilityRepository {
      * 기능: 승인 직전에 계산 완료 항목의 거래 근거를 잠금 조회하여 재검증합니다.
      */
     public Optional<Facts> findForApproval(long id) {
-        return findLocked(id, true);
+        return findLocked(List.of(id), true).stream().findFirst();
     }
 
-    private Optional<Facts> findLocked(long id, boolean includeCalculated) {
+    public List<Facts> findAllLocked(List<Long> ids) { return findLocked(ids, false); }
+    public List<Facts> findAllForApproval(List<Long> ids) { return findLocked(ids, true); }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 항목 번호 순서로 거래·계약 근거를 묶음 잠금 조회하고 승인 전 재검증 범위를 구분합니다.
+     */
+    private List<Facts> findLocked(List<Long> ids, boolean includeCalculated) {
+        if (ids.isEmpty()) return List.of();
+        var arguments = new java.util.ArrayList<Object>(ids);
+        arguments.add(includeCalculated);
         return bank.query("""
             SELECT i.seller_settlement_item_id, tr.trade_status,
               o.source_revision = CAST(JSON_UNQUOTE(JSON_EXTRACT(tr.input_snapshot,'$.order_revision')) AS UNSIGNED)
@@ -82,20 +93,20 @@ public class SettlementEligibilityRepository {
             LEFT JOIN bank_settlement_db.merchant m ON m.merchant_id=i.merchant_id
             LEFT JOIN bank_settlement_db.platform_merchant_contract c ON c.contract_id=i.contract_id
             LEFT JOIN bank_settlement_db.settlement_refund rf ON rf.payment_record_id=p.payment_record_id
-            WHERE i.seller_settlement_item_id=? AND i.approval_status='PENDING'
+            WHERE i.seller_settlement_item_id IN (%s) AND i.approval_status='PENDING'
               AND (? OR i.calculation_status<>'CALCULATED') AND i.contract_id IS NOT NULL
               AND i.eligibility_status<>'EXCLUDED'
               AND NOT EXISTS (SELECT 1 FROM bank_settlement_db.settlement_payout_instruction pi
                               WHERE pi.seller_settlement_item_id=i.seller_settlement_item_id)
-            FOR UPDATE
-            """, (rs, n) -> new Facts(rs.getLong(1), rs.getString("trade_status"),
+            ORDER BY i.seller_settlement_item_id FOR UPDATE
+            """.formatted(SettlementBatch.placeholders(ids)), (rs, n) -> new Facts(rs.getLong(1), rs.getString("trade_status"),
                 rs.getBoolean("revision_current"), rs.getBoolean("identity_valid"),
                 rs.getBoolean("participants_active"), rs.getBoolean("contract_valid"),
                 rs.getString("trigger_source"), rs.getString("trigger_event"), rs.getString("trigger_days"),
                 rs.getString("order_status"), rs.getString("completion_event"),
                 rs.getObject("service_completed_at", LocalDateTime.class), rs.getObject("approved_at", LocalDateTime.class),
                 rs.getString("payment_status"), rs.getBoolean("canceled"), rs.getBoolean("held"),
-                rs.getString("refund_status")), id, includeCalculated).stream().findFirst();
+                rs.getString("refund_status")), arguments.toArray());
     }
 
     /**
@@ -103,18 +114,29 @@ public class SettlementEligibilityRepository {
      * 날짜: 2026-12-03
      * 기능: 판정 상태와 자격 시각·근거를 저장하며 기존 계약 스냅샷을 보존합니다.
      */
-    public void save(Facts facts, String status, String reason, LocalDateTime qualifiedAt, LocalDateTime checkedAt) {
-        bank.update("""
-            UPDATE bank_settlement_db.seller_settlement_items
+    public record Update(Facts facts, String status, String reason, LocalDateTime qualifiedAt, LocalDateTime checkedAt) {}
+    private static final String SAVE_SQL = """
+            UPDATE bank_settlement_db.seller_settlement_items i
             SET eligibility_status=?, eligibility_reason=?, qualified_at=?, calculation_status=?,
                 calculation_reason=?, checked_at=?,
                 input_snapshot=JSON_SET(input_snapshot,'$.eligibility',JSON_OBJECT(
                   'status',?,'reason',?,'trigger_source',?,'event',?,'days',?,
                   'qualified_at',?,'checked_at',?))
             WHERE seller_settlement_item_id=? AND approval_status='PENDING' AND calculation_status<>'CALCULATED'
-            """, status, reason, qualifiedAt,
-            "ELIGIBLE".equals(status) ? "PENDING" : "BLOCKED", reason, checkedAt,
-            status, reason, facts.source(), facts.event(), facts.days(),
-            qualifiedAt == null ? null : qualifiedAt.toString(), checkedAt.toString(), facts.id());
+            """;
+
+    public void save(Facts facts, String status, String reason, LocalDateTime qualifiedAt, LocalDateTime checkedAt) {
+        saveAll(List.of(new Update(facts,status,reason,qualifiedAt,checkedAt)));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 잠금 검증 결과를 기존 상태 보호 조건과 함께 한 SQL로 묶음 저장합니다.
+     */
+    public void saveAll(List<Update> rows) {
+        SettlementBatch.update(bank, SAVE_SQL, rows.stream().map(row -> new Object[]{
+            row.status(), row.reason(), row.qualifiedAt(), "ELIGIBLE".equals(row.status()) ? "PENDING" : "BLOCKED", row.reason(), row.checkedAt(), row.status(), row.reason(), row.facts().source(), row.facts().event(), row.facts().days(), row.qualifiedAt() == null ? null : row.qualifiedAt().toString(), row.checkedAt().toString(), row.facts().id()
+        }).toList());
     }
 }

@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 수수료 반올림·금액 보존·계약 요율 범위와 재검증 실패 시 계산 차단을 검증합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -47,14 +47,14 @@ class SettlementCalculationServiceTest {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
+     * 날짜: 2026-12-04
      * 기능: 취소 거래와 변경된 항목을 건너뛰고 정상 항목만 잠금 근거로 계산하는지 확인합니다.
      */
     @Test @SuppressWarnings("unchecked") void revalidatesBeforeWritingAndSkipsProtectedItems() {
         var repository=mock(SettlementCalculationRepository.class);
         var eligibility=mock(SettlementEligibilityRepository.class);
         var transaction=mock(TransactionTemplate.class);
-        when(transaction.execute(any())).thenAnswer(call->((TransactionCallback<Boolean>)call.getArgument(0)).doInTransaction(null));
+        when(transaction.execute(any())).thenAnswer(call->((TransactionCallback<Object>)call.getArgument(0)).doInTransaction(null));
         var now=LocalDateTime.of(2026,12,3,3,0);
         var service=new SettlementCalculationService(repository,eligibility,transaction,
             Clock.fixed(now.toInstant(ZoneOffset.UTC),ZoneOffset.UTC));
@@ -64,15 +64,15 @@ class SettlementCalculationServiceTest {
             "PAID",null,null,now.minusDays(1),"APPROVED",false,false,null);
         var canceled=new Facts(2,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","0",
             "CANCELED",null,null,now.minusDays(1),"CANCELED",true,false,null);
-        when(eligibility.findLocked(1)).thenReturn(Optional.of(valid));
-        when(eligibility.findLocked(2)).thenReturn(Optional.of(canceled));
-        when(eligibility.findLocked(3)).thenReturn(Optional.empty());
+        when(eligibility.findAllLocked(List.of(1L,2L,3L))).thenReturn(List.of(valid,canceled));
         var in=input("1050",100);
-        when(repository.findLocked(1)).thenReturn(Optional.of(in));
+        when(repository.findAllLocked(List.of(1L))).thenReturn(List.of(new SettlementCalculationRepository.LockedInput(1,in)));
         assertEquals(1,service.calculatePending());
-        verify(repository).save(1,in,new BigDecimal("11"),new BigDecimal("1039"),now);
-        verify(repository,never()).findLocked(2);
-        verify(repository,never()).findLocked(3);
-        verify(eligibility).save(canceled,"EXCLUDED","TRADE_CANCELED_OR_REFUNDED",null,now);
+        verify(repository).saveAll(List.of(new SettlementCalculationRepository.Update(1,in,new BigDecimal("11"),new BigDecimal("1039"),now)));
+        verify(repository).findAllLocked(List.of(1L));
+        verify(eligibility).saveAll(List.of(
+            new SettlementEligibilityRepository.Update(valid,"ELIGIBLE",null,now.minusDays(1),now),
+            new SettlementEligibilityRepository.Update(canceled,"EXCLUDED","TRADE_CANCELED_OR_REFUNDED",null,now)));
+        verify(transaction,times(1)).execute(any());
     }
 }

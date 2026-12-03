@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
- * 기능: 승인 정산의 지급 시각·수취 계좌·입금 대사와 가용 재원을 잠금 조회하고 지급 검사 결과를 저장합니다.
+ * 날짜: 2026-12-04
+ * 기능: 지급 검사 근거를 묶음 잠금 조회하고 중복 없이 검사 결과를 일괄 저장합니다.
  */
 package com.woori.wooriduri.settlement.repository;
 
@@ -33,8 +33,8 @@ public class SettlementPayoutCheckRepository {
             WHERE i.seller_settlement_item_id>? AND (i.approval_status='APPROVED'
                 OR EXISTS (SELECT 1 FROM bank_settlement_db.payout_checks pc
                            WHERE pc.seller_settlement_item_id=i.seller_settlement_item_id))
-            ORDER BY i.seller_settlement_item_id LIMIT 250
-            """,Long.class,after);
+            ORDER BY i.seller_settlement_item_id LIMIT
+            """ + SettlementBatch.SIZE,Long.class,after);
     }
 
     /**
@@ -43,6 +43,16 @@ public class SettlementPayoutCheckRepository {
      * 기능: 은행 MySQL의 승인 항목·입금·계좌를 잠그고 계좌번호 없이 검증 근거를 읽습니다.
      */
     public Optional<Facts> findLocked(long id) {
+        return findAllLocked(List.of(id)).stream().findFirst();
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 기존 상태 보호 조건을 유지하며 항목 번호 순서로 최대 백 건의 근거를 잠금 조회합니다.
+     */
+    public List<Facts> findAllLocked(List<Long> ids) {
+        if (ids.isEmpty()) return List.of();
         return bank.query("""
             SELECT i.seller_settlement_item_id,r.platform_id,i.merchant_id,
               COALESCE(i.scheduled_payout_date,pc.scheduled_payout_date) AS payout_date,
@@ -118,8 +128,8 @@ public class SettlementPayoutCheckRepository {
             LEFT JOIN bank_settlement_db.settlement_refund rf ON rf.payment_record_id=p.payment_record_id
             LEFT JOIN bank_core_db.core_refund cr ON cr.payment_record_id=p.payment_record_id
             LEFT JOIN bank_settlement_db.payout_checks pc ON pc.seller_settlement_item_id=i.seller_settlement_item_id
-            WHERE i.seller_settlement_item_id=? FOR UPDATE
-            """,(rs,n)->new Facts(rs.getLong("seller_settlement_item_id"),rs.getLong("platform_id"),
+            WHERE i.seller_settlement_item_id IN (%s) ORDER BY i.seller_settlement_item_id FOR UPDATE
+            """.formatted(SettlementBatch.placeholders(ids)),(rs,n)->new Facts(rs.getLong("seller_settlement_item_id"),rs.getLong("platform_id"),
                 rs.getLong("merchant_id"),rs.getObject("payout_date",LocalDate.class),
                 rs.getBigDecimal("seller_settlement_amount"),rs.getBigDecimal("platform_payout_amount"),
                 rs.getBigDecimal("settlement_base_amount"),rs.getObject("payment_record_id",Long.class),
@@ -127,8 +137,7 @@ public class SettlementPayoutCheckRepository {
                 rs.getBoolean("trade_clear"),rs.getBoolean("canceled"),rs.getBoolean("held"),rs.getBoolean("order_completed"),
                 rs.getBoolean("recipient_valid"),rs.getBoolean("source_valid"),rs.getBoolean("deposit_matched"),
                 rs.getBoolean("payment_linked"),rs.getBoolean("reconciliation_mismatch"),rs.getBoolean("duplicate_found"),
-                rs.getBigDecimal("allocated_amount"),rs.getBigDecimal("deposit_available"),rs.getBigDecimal("account_available")),id)
-            .stream().findFirst();
+                rs.getBigDecimal("allocated_amount"),rs.getBigDecimal("deposit_available"),rs.getBigDecimal("account_available")),ids.toArray());
     }
 
     /**
@@ -136,21 +145,41 @@ public class SettlementPayoutCheckRepository {
      * 날짜: 2026-12-03
      * 기능: 항목별 유일키로 검사 결과를 갱신하고 잔액·예약·지급 지시를 변경하지 않습니다.
      */
+    public record Update(Facts facts, String status, String fund, String seller, String duplicate, String hold, BigDecimal available, String reasons, String snapshot, LocalDateTime now) {}
+
     public void save(Facts f, String status, String fund, String seller, String duplicate, String hold,
             BigDecimal available, String reasons, String snapshot, LocalDateTime now) {
+        saveAll(List.of(new Update(f,status,fund,seller,duplicate,hold,available,reasons,snapshot,now)));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 지급 검사의 유일키를 유지하며 최대 백 건을 다중 행 INSERT로 생성·갱신합니다.
+     */
+    public void saveAll(List<Update> rows) {
+        if (rows.isEmpty()) return;
+        if (rows.size()>SettlementBatch.SIZE) throw new IllegalArgumentException("정산 묶음 크기 오류");
+        var values = new java.util.ArrayList<Object>();
+        for (var row : rows) {
+            var f=row.facts();
+            java.util.Collections.addAll(values,f.platformId(),f.sellerId(),f.payoutDate(),f.sellerAmount(),
+                row.available(),row.fund(),row.seller(),row.duplicate(),row.hold(),row.status(),
+                row.reasons(),row.snapshot(),row.now(),f.id());
+        }
         bank.update("""
             INSERT INTO bank_settlement_db.payout_checks
               (platform_id,seller_id,scheduled_payout_date,seller_planned_payout_amount,available_pg_fund_amount,
                fund_check_status,seller_check_status,duplicate_check_status,hold_check_status,payout_status,
                reason_codes,reason_detail,input_snapshot,checked_at,seller_settlement_item_id)
-            VALUES (?,?,?,?,?,?,?,?,?,?,CAST(? AS JSON),NULL,CAST(? AS JSON),?,?)
+            VALUES %s
             ON DUPLICATE KEY UPDATE scheduled_payout_date=VALUES(scheduled_payout_date),
               seller_planned_payout_amount=VALUES(seller_planned_payout_amount),available_pg_fund_amount=VALUES(available_pg_fund_amount),
               fund_check_status=VALUES(fund_check_status),seller_check_status=VALUES(seller_check_status),
               duplicate_check_status=VALUES(duplicate_check_status),hold_check_status=VALUES(hold_check_status),
               payout_status=VALUES(payout_status),reason_codes=VALUES(reason_codes),reason_detail=NULL,
               input_snapshot=VALUES(input_snapshot),checked_at=VALUES(checked_at)
-            """,f.platformId(),f.sellerId(),f.payoutDate(),f.sellerAmount(),available,fund,seller,duplicate,hold,
-            status,reasons,snapshot,now,f.id());
+            """.formatted(String.join(",",java.util.Collections.nCopies(rows.size(),
+                "(?,?,?,?,?,?,?,?,?,?,CAST(? AS JSON),NULL,CAST(? AS JSON),?,?)"))),values.toArray());
     }
 }

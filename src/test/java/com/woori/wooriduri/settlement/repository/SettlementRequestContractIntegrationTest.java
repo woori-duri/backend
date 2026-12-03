@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
- * 기능: 실제 은행 DB에서 아이템의 승인 계약 연결과 계약 미확인 보류 및 판본 보존을 검증합니다.
+ * 날짜: 2026-12-04
+ * 기능: 실제 은행 DB에서 계약 연결과 정산 묶음 처리의 재검증·잠금·롤백 및 중복 방지를 검증합니다.
  */
 package com.woori.wooriduri.settlement.repository;
 
@@ -20,8 +20,18 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest
-@Transactional
+@Transactional(transactionManager="settlementBatchTestTransactionManager")
+@org.springframework.context.annotation.Import(SettlementRequestContractIntegrationTest.BankTransactionTestConfiguration.class)
 class SettlementRequestContractIntegrationTest {
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false)
+    static class BankTransactionTestConfiguration {
+        @org.springframework.context.annotation.Bean("settlementBatchTestTransactionManager")
+        org.springframework.jdbc.support.JdbcTransactionManager testTransactions(
+                @Qualifier("bankDataSource") javax.sql.DataSource source) {
+            return new org.springframework.jdbc.support.JdbcTransactionManager(source);
+        }
+    }
+
     @Autowired @Qualifier("bankJdbcTemplate") JdbcTemplate bank;
     @Autowired SettlementRequestRepository repository;
     @Autowired SettlementEligibilityRepository eligibility;
@@ -29,6 +39,7 @@ class SettlementRequestContractIntegrationTest {
     @Autowired SettlementScheduleRepository schedule;
     @Autowired SettlementApprovalRepository approval;
     @Autowired SettlementPayoutCheckRepository payoutCheck;
+    @Autowired @Qualifier("bankDataSource") javax.sql.DataSource bankSource;
     private long platform;
     private long merchant;
     private long template;
@@ -460,6 +471,151 @@ class SettlementRequestContractIntegrationTest {
             (owner_type,bank_code,bank_name,account_number,account_holder,is_verified,status,created_at,platform_id,merchant_id,core_account_id)
             VALUES (?,'TEST','합성','SYNTHETIC','테스트 전용',1,'ACTIVE',UTC_TIMESTAMP(3),?,?,?)
             """,owner,"PLATFORM".equals(owner)?platform:null,"MERCHANT".equals(owner)?merchant:null,core);
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 백 건을 넘는 정산 항목의 전체 단계를 묶음 처리하고 SQL 횟수·재실행 중복 방지를 검증합니다.
+     */
+    @Test
+    void processesMultiplePagesWithBoundedDatabaseCalls() {
+        long contractId=contract(merchant,"APPROVED","BATCH");
+        bank.update("""
+            UPDATE bank_settlement_db.platform_merchant_contract
+            SET confirm_rule='{"trigger_source":"PG","event":"PAYMENT_APPROVED","days":0}',
+                settlement_cycle='{"payout_days":1,"day_basis":"CALENDAR_DAY","payout_time":"10:00:00","timezone":"Asia/Seoul","holiday_dates":[]}'
+            WHERE contract_id=?
+            """,contractId);
+        addBatchTrades(100);
+        assertEquals(101,repository.insertPendingItems(platform,request));
+        var ids=bank.queryForList("SELECT seller_settlement_item_id FROM bank_settlement_db.seller_settlement_items WHERE request_id=? ORDER BY seller_settlement_item_id",Long.class,request);
+        var eligibilityBatch=org.mockito.Mockito.spy(new SettlementEligibilityRepository(bank));
+        var calculationBatch=org.mockito.Mockito.spy(new SettlementCalculationRepository(bank));
+        var scheduleBatch=org.mockito.Mockito.spy(new SettlementScheduleRepository(bank));
+        var approvalBatch=org.mockito.Mockito.spy(new SettlementApprovalRepository(bank));
+        var payoutBatch=org.mockito.Mockito.spy(new SettlementPayoutCheckRepository(bank));
+        org.mockito.Mockito.doAnswer(call -> batchIds(ids,call.getArgument(0))).when(eligibilityBatch).findAfter(org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.doAnswer(call -> batchIds(ids,call.getArgument(0))).when(calculationBatch).findAfter(org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.doAnswer(call -> batchIds(ids,call.getArgument(0))).when(scheduleBatch).findAfter(org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.doAnswer(call -> batchIds(ids,call.getArgument(0))).when(approvalBatch).findAfter(org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.doAnswer(call -> batchIds(ids,call.getArgument(0))).when(payoutBatch).findAfter(org.mockito.ArgumentMatchers.anyLong());
+        var eligibilityService=new com.woori.wooriduri.settlement.service.SettlementEligibilityService(eligibilityBatch,bankSource);
+        var calculationService=new com.woori.wooriduri.settlement.service.SettlementCalculationService(calculationBatch,eligibilityBatch,bankSource);
+        var scheduleService=new com.woori.wooriduri.settlement.service.SettlementScheduleService(scheduleBatch,bankSource);
+        var approvalService=new com.woori.wooriduri.settlement.service.SettlementApprovalService(approvalBatch,eligibilityBatch,bankSource);
+        var payoutService=new com.woori.wooriduri.settlement.service.SettlementPayoutCheckService(payoutBatch,bankSource,new tools.jackson.databind.ObjectMapper());
+        long before=batchQuestions();
+        assertEquals(101,eligibilityService.evaluatePending());
+        assertEquals(101,calculationService.calculatePending());
+        assertEquals(101,scheduleService.schedulePending());
+        assertEquals(new com.woori.wooriduri.settlement.service.SettlementApprovalService.Result(101,0),approvalService.approvePending());
+        // 계좌·입금은 없는 합성 거래이므로 지급 검사는 보류한다. 금액과 승인 처리는 정상 완료해야 한다.
+        assertEquals(new com.woori.wooriduri.settlement.service.SettlementPayoutCheckService.Result(0,0,101,0),payoutService.checkPending());
+        long used=batchQuestions()-before;
+        assertTrue(used<100,"101건 전체 처리 SQL 수: "+used);
+        assertEquals(101,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.seller_settlement_items WHERE request_id=? AND approval_status='APPROVED' AND seller_settlement_amount=9700 AND platform_payout_amount=300",Integer.class,request));
+        assertEquals(101,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.payout_checks WHERE seller_settlement_item_id IN (SELECT seller_settlement_item_id FROM bank_settlement_db.seller_settlement_items WHERE request_id=?)",Integer.class,request));
+        assertEquals(0,approvalService.approvePending().approved());
+        assertEquals(101,payoutService.checkPending().held());
+        assertEquals(101,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.payout_checks WHERE seller_settlement_item_id IN (SELECT seller_settlement_item_id FROM bank_settlement_db.seller_settlement_items WHERE request_id=?)",Integer.class,request));
+        System.out.println("정산 101건의 5단계 묶음 SQL 수: "+used);
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 묶음의 두 번째 항목 저장이 실패하면 같은 묶음의 첫 항목 저장도 함께 롤백되는지 검증합니다.
+     */
+    @Test
+    void rollsBackTheWholeBatchOnWriteFailure() {
+        contract(merchant,"APPROVED","ROLLBACK-BATCH");
+        addBatchTrades(1);
+        repository.insertPendingItems(platform,request);
+        var ids=bank.queryForList("SELECT seller_settlement_item_id FROM bank_settlement_db.seller_settlement_items WHERE request_id=? ORDER BY seller_settlement_item_id",Long.class,request);
+        var tx=new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.support.JdbcTransactionManager(bankSource));
+        tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NESTED);
+        var now=java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
+        var failure=org.junit.jupiter.api.Assertions.assertThrows(org.springframework.dao.DataAccessException.class,()->tx.execute(status -> {
+            var facts=eligibility.findAllLocked(ids);
+            eligibility.saveAll(java.util.List.of(
+                new SettlementEligibilityRepository.Update(facts.get(0),"ELIGIBLE",null,now,now),
+                new SettlementEligibilityRepository.Update(facts.get(1),"INVALID_STATUS",null,null,now)));
+            return null;
+        }));
+        assertEquals(3819,((java.sql.SQLException)failure.getRootCause()).getErrorCode());
+        assertEquals(2,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.seller_settlement_items WHERE request_id=? AND eligibility_status='PENDING'",Integer.class,request));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 묶음으로 읽은 항목의 잠금이 트랜잭션 종료 전까지 다른 연결의 수정을 차단하는지 확인합니다.
+     */
+    @Test
+    void batchLocksProtectItemsFromAnotherConnection() throws Exception {
+        contract(merchant,"APPROVED","LOCK-BATCH");
+        repository.insertPendingItems(platform,request);
+        long id=((Number)item().get("seller_settlement_item_id")).longValue();
+        assertEquals(1,eligibility.findAllLocked(java.util.List.of(id)).size());
+        try (var executor=java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var result=executor.submit(() -> {
+                try (var connection=bankSource.getConnection();
+                     var statement=connection.prepareStatement("SELECT seller_settlement_item_id FROM bank_settlement_db.seller_settlement_items WHERE seller_settlement_item_id=? FOR UPDATE NOWAIT")) {
+                    statement.setLong(1,id);
+                    statement.setQueryTimeout(5);
+                    try (var ignored=statement.executeQuery()) { return 0; }
+                    catch (java.sql.SQLException error) { return error.getErrorCode(); }
+                }
+            });
+            // MySQL ER_LOCK_NOWAIT: 다른 연결이 잠긴 항목을 건드리지 못해야 합니다.
+            assertEquals(3572,result.get(15,java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    private java.util.List<Long> batchIds(java.util.List<Long> ids,long after) {
+        return ids.stream().filter(id -> id>after).limit(SettlementBatch.SIZE).toList();
+    }
+
+    private long batchQuestions() {
+        return Long.parseLong(bank.queryForMap("SHOW SESSION STATUS LIKE 'Questions'").get("Value").toString());
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 기존 원천과 분리한 합성 주문·결제·대사 자료를 한 트랜잭션에 묶음 구성합니다.
+     */
+    private void addBatchTrades(int count) {
+        long orderId=bank.queryForObject("SELECT platform_order_id FROM bank_settlement_db.trade_reconciliations WHERE trade_reconciliation_id=?",Long.class,trade);
+        String numbers=java.util.stream.IntStream.range(0,count).mapToObj(n -> "SELECT "+n+" AS n").collect(java.util.stream.Collectors.joining(" UNION ALL "));
+        bank.update("""
+            INSERT INTO bank_interface_db.interface_platform_order
+            (source_message_id,platform_id,order_id,merchant_id,pg_id,pg_payment_id,order_amount_krw,
+             canceled_amount_krw,currency,order_status,service_completed_at,account_snapshot,source_revision,ordered_at)
+            SELECT o.source_message_id,o.platform_id,CONCAT(o.order_id,'-B',n.n),o.merchant_id,o.pg_id,
+             CONCAT(o.pg_payment_id,'-B',n.n),10000,0,'KRW','COMPLETED',o.service_completed_at,'{}',1,o.ordered_at
+            FROM bank_interface_db.interface_platform_order o JOIN (
+            """+numbers+") n WHERE o.order_record_id=?",orderId);
+        bank.update("""
+            INSERT INTO bank_interface_db.interface_pg_payment
+            (source_message_id,pg_id,payment_id,platform_id,merchant_id,order_id,pg_merchant_id,
+             amount_krw,cancel_amount_krw,pg_fee_krw,currency,payment_status,approved_at,source_revision)
+            SELECT o.source_message_id,o.pg_id,o.pg_payment_id,o.platform_id,o.merchant_id,o.order_id,
+             'TEST-MID',10000,0,0,'KRW','APPROVED',o.ordered_at,1
+            FROM bank_interface_db.interface_platform_order o
+            WHERE o.platform_id=(SELECT platform_code FROM bank_settlement_db.platform WHERE platform_id=?) AND o.order_record_id<>?
+            """,platform,orderId);
+        bank.update("""
+            INSERT INTO bank_settlement_db.trade_reconciliations
+            (platform_order_id,pg_payment_id,trade_status,platform_pg_expected_amount,pg_approved_amount,
+             platform_pg_cancelled_amount,pg_cancelled_amount,input_snapshot,checked_at)
+            SELECT o.order_record_id,p.payment_record_id,'MATCHED',10000,10000,0,0,
+             JSON_OBJECT('order_revision',1,'payment_revision',1),UTC_TIMESTAMP(3)
+            FROM bank_interface_db.interface_platform_order o
+            JOIN bank_interface_db.interface_pg_payment p ON p.pg_id=o.pg_id AND p.payment_id=o.pg_payment_id
+            WHERE o.platform_id=(SELECT platform_code FROM bank_settlement_db.platform WHERE platform_id=?) AND o.order_record_id<>?
+            """,platform,orderId);
     }
 
     private Map<String, Object> item() {
