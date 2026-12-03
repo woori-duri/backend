@@ -1,6 +1,6 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-02
+ * 날짜: 2026-12-03
  * 기능: 모의 PG가 하루치 승인 결제를 가맹점별로 묶어 결제 대금 입금·은행 송금 출금과 정산명세·송금 완료 전문을 생성하고 배치별 결과를 돌려줍니다.
  */
 package com.woori.wooriduri.external.service;
@@ -11,6 +11,8 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +35,8 @@ public class MockPgSettlementService {
     /** DB 명세서의 pg_fund_transaction.transaction_type 값. */
     static final String PAYMENT_CAPTURED = "PAYMENT_CAPTURED";
     static final String BANK_REMITTANCE = "BANK_REMITTANCE";
+    /** 한 SQL로 저장할 결제 수. 멀리 있는 PG DB와의 왕복 횟수를 줄인다. */
+    private static final int WRITE_CHUNK = 250;
 
     private final JdbcTemplate pg;
     private final ObjectMapper json;
@@ -96,7 +100,7 @@ public class MockPgSettlementService {
         int payments = 0;
         int insufficient = 0;
         BigDecimal amount = BigDecimal.ZERO;
-        List<BatchSummary> items = new java.util.ArrayList<>();
+        List<BatchSummary> items = new ArrayList<>();
         // 가맹점 배치마다 PG 트랜잭션을 나눠 한 배치의 실패가 다른 배치에 영향을 주지 않게 한다.
         for (long merchant : merchants) {
             Batch batch;
@@ -121,8 +125,8 @@ public class MockPgSettlementService {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-12-02
-     * 기능: 한 가맹점의 결제에 배치번호를 붙이고 결제 대금 입금·PG 재원 송금 출금과 두 전문을 한 트랜잭션에 기록합니다.
+     * 날짜: 2026-12-03
+     * 기능: 한 가맹점의 결제에 배치번호를 묶음으로 붙이고 결제 대금 입금·PG 재원 송금 출금과 두 전문을 한 트랜잭션에 기록합니다.
      */
     private Batch settleMerchant(long merchantKey, LocalDate day, LocalDateTime from, LocalDateTime to) {
         // 가맹점 행을 잠가 같은 정산일의 동시 실행이 같은 배치를 두 번 만들지 않게 한다.
@@ -150,9 +154,13 @@ public class MockPgSettlementService {
         }
 
         BigDecimal total = payments.stream().map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
-        for (Payment payment : payments) {
-            pg.update("UPDATE pg_db.pg_transaction SET batch_id = ? WHERE transaction_id = ?",
-                ids.batchId(), payment.id());
+        for (int start = 0; start < payments.size(); start += WRITE_CHUNK) {
+            var chunk = payments.subList(start, Math.min(start + WRITE_CHUNK, payments.size()));
+            List<Object> values = new ArrayList<>();
+            values.add(ids.batchId());
+            chunk.forEach(payment -> values.add(payment.id()));
+            pg.update("UPDATE pg_db.pg_transaction SET batch_id = ? WHERE transaction_id IN ("
+                + String.join(", ", Collections.nCopies(chunk.size(), "?")) + ")", values.toArray());
         }
         remit(merchant, ids, payments, total);
         insertOutbox(ids.depositMessageId(), merchant.key(), "PG_DEPOSIT", depositPayload(merchant, ids, payments, total));
@@ -164,8 +172,8 @@ public class MockPgSettlementService {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-12-02
-     * 기능: 배치 결제 대금을 PG 재원 계좌에 입금한 뒤 같은 합계를 은행 송금으로 출금하고 잔액이 부족하면 배치 전체를 취소합니다.
+     * 날짜: 2026-12-03
+     * 기능: 배치 결제 대금을 PG 재원 계좌에 묶음으로 입금한 뒤 같은 합계를 은행 송금으로 출금하고 잔액이 부족하면 배치 전체를 취소합니다.
      */
     private void remit(Merchant merchant, Ids ids, List<Payment> payments, BigDecimal total) {
         // 개발용 대응 규칙: PG-001 → SIM-PG-FUND-001, PG-002 → SIM-PG-FUND-002
@@ -177,10 +185,21 @@ public class MockPgSettlementService {
         long accountId = ((Number) account.get("account_id")).longValue();
         BigDecimal balance = (BigDecimal) account.get("balance");
         // 모의 환경에서는 결제 승인 대금이 PG에 들어온 것으로 보고, 배치 마감 시 결제별로 입금 이력을 남긴다.
-        for (Payment payment : payments) {
-            balance = balance.add(payment.amount());
-            insertFund(accountId, merchant.pgId(), PAYMENT_CAPTURED, payment.amount(), balance, ids.batchId(),
-                payment.paymentId(), null, capturedEventKey(merchant.pgId(), payment.paymentId()));
+        // 이력의 잔액은 결제 순서대로 누적하고 저장만 묶음으로 한다.
+        for (int start = 0; start < payments.size(); start += WRITE_CHUNK) {
+            var chunk = payments.subList(start, Math.min(start + WRITE_CHUNK, payments.size()));
+            List<Object> values = new ArrayList<>();
+            for (Payment payment : chunk) {
+                balance = balance.add(payment.amount());
+                Collections.addAll(values, accountId, merchant.pgId(), PAYMENT_CAPTURED, payment.amount(), balance,
+                    ids.batchId(), payment.paymentId(), capturedEventKey(merchant.pgId(), payment.paymentId()));
+            }
+            pg.update("""
+                INSERT INTO pg_db.pg_fund_transaction
+                    (account_id, pg_id, transaction_type, amount, balance_after, batch_id, payment_id, event_key, occurred_at)
+                VALUES %s
+                """.formatted(String.join(", ",
+                    Collections.nCopies(chunk.size(), "(?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3))"))), values.toArray());
         }
         balance = balance.subtract(total);
         if (balance.signum() < 0) {
