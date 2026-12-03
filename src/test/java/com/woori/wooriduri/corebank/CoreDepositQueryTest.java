@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-29
- * 기능: 실제 MySQL 입금 조회의 명세·권한·오류 처리와 데이터 변경 방지를 검증합니다.
+ * 날짜: 2026-12-03
+ * 기능: 실제 MySQL(7-2 스키마) 입금 조회의 명세·권한·오류 처리와 데이터 변경 방지를 검증합니다.
  */
 package com.woori.wooriduri.corebank;
 
@@ -325,10 +325,10 @@ class CoreDepositQueryTest {
         jdbc.update("""
             INSERT INTO bank_interface_db.interface_platform_order
                 (source_message_id, platform_id, order_id, merchant_id, pg_id, pg_payment_id,
-                 order_amount_krw, canceled_amount_krw, currency, order_status, contract_snapshot,
+                 order_amount_krw, canceled_amount_krw, currency, order_status,
                  account_snapshot, source_revision, ordered_at)
             VALUES (?, 'TEST-PLATFORM', ?, 'TEST-MERCHANT', 'TEST-PG', ?, 75000, 0, 'KRW',
-                    'COMPLETED', JSON_OBJECT(), JSON_OBJECT(), 1, UTC_TIMESTAMP(3))
+                    'COMPLETED', JSON_OBJECT(), 1, UTC_TIMESTAMP(3))
             """, messageId, source + "-A", source + "-A");
         jdbc.update("""
             INSERT INTO bank_settlement_db.trade_reconciliations
@@ -337,8 +337,8 @@ class CoreDepositQueryTest {
             """, insertedId(), paymentId);
         jdbc.update("""
             INSERT INTO bank_settlement_db.seller_settlement_items
-                (trade_reconciliation_id, eligibility_status, calculation_status, input_snapshot, checked_at, request_id)
-            VALUES (?, 'PENDING', 'PENDING', JSON_OBJECT(), UTC_TIMESTAMP(3), ?)
+                (trade_reconciliation_id, eligibility_status, calculation_status, platform_fee_amount, input_snapshot, checked_at, request_id)
+            VALUES (?, 'PENDING', 'PENDING', 0, JSON_OBJECT(), UTC_TIMESTAMP(3), ?)
             """, insertedId(), requestId);
         long sellerItemId = insertedId();
         // 한 결제에서 2만 원은 예약 중이고 3만 원은 성공한 이체로 기록한다.
