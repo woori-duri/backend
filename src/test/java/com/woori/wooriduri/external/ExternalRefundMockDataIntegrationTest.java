@@ -1,7 +1,12 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: 격리된 목데이터로 PG 입금, 계좌 조회, 지급, 환불 연동을 검증합니다.
+ * 날짜: 2026-12-03
+ * 기능: 격리된 7-2 목데이터로 PG 입금, 계좌 조회, 지급, 환불 연동을 검증합니다.
+ */
+/**
+ * 담당자: 김다윤
+ * 날짜: 2026-12-04
+ * 기능: 강화된 지급 재검증에 맞춰 합성 승인·대사 fixture에 실제 수집 버전 증거를 저장합니다.
  */
 package com.woori.wooriduri.external;
 
@@ -45,7 +50,8 @@ class ExternalRefundMockDataIntegrationTest {
 
     @Test
     void verifiesThreeRefundPathsWithSourceDatabases() {
-        assertEquals(1000, trades.collect().orders());
+        // 목데이터 건수는 명세 판본마다 바뀌므로 원천 DB 건수와 비교한다.
+        assertEquals(sourceTradeCount(), trades.collect().orders());
         var cases = bank.query("""
             SELECT o.order_record_id, p.payment_record_id, p.pg_id, p.payment_id, p.platform_id,
                    p.order_id, p.pg_merchant_id, p.amount_krw, o.source_message_id
@@ -239,15 +245,15 @@ class ExternalRefundMockDataIntegrationTest {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-11-30
-     * 기능: 암호화된 계좌로 입점사·플랫폼 분할 지급, 잔액과 중복 방지를 검증합니다.
+     * 날짜: 2026-12-03
+     * 기능: 암호화된 계좌로 미활성 플랫폼 차단, 입점사·플랫폼 분할 지급, 잔액과 중복 방지를 검증합니다.
      */
     @Test
     @EnabledIfEnvironmentVariable(named = "WOORIDURI_ENCRYPTED_PG_IMPORT_TEST", matches = "true")
     void settlesPaymentWithEncryptedBankAccounts() {
         var collected = trades.collect();
         org.junit.jupiter.api.Assertions.assertTrue(collected.orders() > 0);
-        assertEquals(1000, collected.payments());
+        assertEquals(sourcePaymentCount(), collected.payments());
         var c = findPayableEncryptedCase("");
 
         // 기존 외부 전문 수집과 계정계 입금을 실제로 호출한다. 정산 승인과 수수료는 검증용 값이다.
@@ -266,7 +272,10 @@ class ExternalRefundMockDataIntegrationTest {
         BigDecimal beforeFrom = encryptedAccountBalance(from);
         BigDecimal beforeTo = encryptedAccountBalance(to);
 
-        // 목데이터의 미활성 플랫폼은 지급이 차단된다. 격리 DB에서 등록 활성화를 재현한 뒤 재요청한다.
+        // 미활성 플랫폼은 지급이 차단된다. 7-2 목데이터는 플랫폼이 이미 활성이라 격리 DB에서 정지 상태를 먼저 만든다.
+        assertEquals(1, bank.update("""
+            UPDATE bank_settlement_db.platform SET status = 'SUSPENDED' WHERE platform_code = ?
+            """, c.platform()));
         var blocked = org.junit.jupiter.api.Assertions.assertThrows(
             com.woori.wooriduri.corebank.service.CoreDepositException.class,
             () -> coreTransfer.execute("integration-settlement", "encrypted-payout-" + payout, Long.toString(payout)));
@@ -490,6 +499,11 @@ class ExternalRefundMockDataIntegrationTest {
      * 날짜: 2026-11-30
      * 기능: 테스트 대사·승인 결과를 만들고 등록된 지급 계좌 ID를 지급 지시에 연결합니다.
      */
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 실제 수집 주문·결제의 버전을 승인·대사 증거에 저장하여 정상 지급 경로를 검증합니다.
+     */
     private long preparePayout(Case c, long deposit, boolean useSeededAccount) {
         // 팀 정산계의 테스트 대사·승인·지시를 준비한다. 지급 상태와 원장은 계정계가 직접 기록한다.
         long platformId = bank.queryForObject("""
@@ -497,68 +511,62 @@ class ExternalRefundMockDataIntegrationTest {
             """, Long.class, c.platform());
         bank.update("""
             INSERT INTO bank_settlement_db.settlement_request
-                (message_id, platform_id, external_request_id, received_at, status)
-            VALUES (?, ?, ?, UTC_TIMESTAMP(3), 'COMPLETED')
-            """, c.messageId(), platformId, "MOCK-PAID-" + c.payment());
+                (platform_id, external_request_id, received_at, status)
+            VALUES (?, ?, UTC_TIMESTAMP(3), 'COMPLETED')
+            """, platformId, "MOCK-PAID-" + c.payment());
         bank.update("""
             INSERT INTO bank_settlement_db.trade_reconciliations
                 (platform_order_id, pg_payment_id, trade_status, platform_pg_expected_amount, pg_approved_amount,
                  platform_pg_cancelled_amount, pg_cancelled_amount, input_snapshot, checked_at)
-            VALUES (?, ?, 'MATCHED', ?, ?, 0, 0, JSON_OBJECT(), UTC_TIMESTAMP(3))
-            """, c.orderId(), c.paymentId(), c.amount(), c.amount());
-        // 담당자: 최종관 / 날짜: 2026-12-01
-        // 최종 계약 스키마는 템플릿 없이 계약을 등록할 수 있다. 예전 로컬 스키마의 테스트도 유지한다.
-        if (bank.queryForObject("""
-            SELECT COUNT(*) FROM information_schema.tables
-            WHERE table_schema = 'bank_settlement_db' AND table_name = 'platform_template'
-            """, Integer.class) == 0) {
-            bank.update("""
-                INSERT INTO bank_settlement_db.platform_merchant_contract
-                    (platform_id, contract_version, file_ref, source_text, created_at, status, effective_from)
-                VALUES (?, 'REFUND-TEST', 'mock', 'mock', UTC_TIMESTAMP(3), 'DRAFT', UTC_DATE())
-                """, platformId);
-        } else {
-            bank.update("""
-                INSERT INTO bank_settlement_db.industry_template
-                    (industry_id, version, status, recipients, fee_policy, confirm_rule, settlement_cycle,
-                     refund_policy, custom_fields, law_refs)
-                SELECT industry_id, 'REFUND-TEST', 'DRAFT', JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(),
-                       JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(), JSON_ARRAY()
-                FROM bank_settlement_db.platform WHERE platform_id = ?
-                """, platformId);
-            bank.update("""
-                INSERT INTO bank_settlement_db.platform_template
-                    (platform_id, industry_template_id, version, status, override_fields, final_fields, hold_policy, created_at)
-                SELECT p.platform_id, t.template_id, 'REFUND-TEST', 'DRAFT', JSON_OBJECT(), JSON_OBJECT(),
-                       JSON_OBJECT(), UTC_TIMESTAMP(3)
-                FROM bank_settlement_db.platform p JOIN bank_settlement_db.industry_template t ON t.industry_id = p.industry_id
-                WHERE p.platform_id = ? AND t.version = 'REFUND-TEST'
-                """, platformId);
-            bank.update("""
-                INSERT INTO bank_settlement_db.platform_merchant_contract
-                    (platform_id, platform_template_id, contract_version, file_ref, source_text, created_at, status, effective_from)
-                SELECT platform_id, platform_template_id, 'REFUND-TEST', 'mock', 'mock', UTC_TIMESTAMP(3), 'DRAFT', UTC_DATE()
-                FROM bank_settlement_db.platform_template WHERE platform_id = ? AND version = 'REFUND-TEST'
-                """, platformId);
-        }
+            VALUES (?, ?, 'MATCHED', ?, ?, 0, 0,
+                JSON_OBJECT('order_revision',(SELECT source_revision FROM bank_interface_db.interface_platform_order WHERE order_record_id=?),
+                            'payment_revision',(SELECT source_revision FROM bank_interface_db.interface_pg_payment WHERE payment_record_id=?)),UTC_TIMESTAMP(3))
+            """, c.orderId(), c.paymentId(), c.amount(), c.amount(),c.orderId(),c.paymentId());
+        // 담당자: 최종관 / 날짜: 2026-12-03
+        // 7-2 명세부터 계약은 플랫폼 템플릿과 입점사를 반드시 참조한다. 지급 검증용이므로 초안 계약으로 둔다.
+        bank.update("""
+            INSERT INTO bank_settlement_db.industry_template
+                (industry_id, version, status, recipients, fee_policy, confirm_rule, settlement_cycle,
+                 custom_fields, law_refs)
+            SELECT industry_id, 'REFUND-TEST', 'DRAFT', JSON_ARRAY(), JSON_OBJECT(), JSON_OBJECT(),
+                   JSON_OBJECT(), JSON_OBJECT(), JSON_ARRAY()
+            FROM bank_settlement_db.platform WHERE platform_id = ?
+            """, platformId);
+        bank.update("""
+            INSERT INTO bank_settlement_db.platform_template
+                (platform_id, industry_template_id, version, status, override_fields, final_fields, created_at)
+            SELECT p.platform_id, t.template_id, 'REFUND-TEST', 'DRAFT', JSON_OBJECT(), JSON_OBJECT(), UTC_TIMESTAMP(3)
+            FROM bank_settlement_db.platform p JOIN bank_settlement_db.industry_template t ON t.industry_id = p.industry_id
+            WHERE p.platform_id = ? AND t.version = 'REFUND-TEST'
+            """, platformId);
+        assertEquals(1, bank.update("""
+            INSERT INTO bank_settlement_db.platform_merchant_contract
+                (platform_id, platform_template_id, contract_version, created_at, merchant_id, status)
+            SELECT pt.platform_id, pt.platform_template_id, 'REFUND-TEST', UTC_TIMESTAMP(3), m.merchant_id, 'DRAFT'
+            FROM bank_settlement_db.platform_template pt
+            JOIN bank_interface_db.interface_platform_order o ON o.order_record_id = ?
+            JOIN bank_settlement_db.merchant m ON m.platform_id = pt.platform_id AND m.merchant_code = o.merchant_id
+            WHERE pt.platform_id = ? AND pt.version = 'REFUND-TEST'
+            """, c.orderId(), platformId));
         assertEquals(1, bank.update("""
             INSERT INTO bank_settlement_db.seller_settlement_items
                 (trade_reconciliation_id, request_id, contract_id, merchant_id, eligibility_status, calculation_status,
                  input_snapshot, checked_at, approval_status, approval_mode, approved_at, scheduled_at,
                  scheduled_payout_date, settlement_base_amount, platform_fee_amount, seller_discount_burden_amount,
-                 seller_pg_fee_burden_amount, seller_settlement_amount, platform_payout_amount)
+                 seller_pg_fee_burden_amount, seller_settlement_amount, platform_payout_amount, qualified_at)
             SELECT tr.trade_reconciliation_id, r.request_id, c.contract_id, m.merchant_id, 'ELIGIBLE', 'CALCULATED',
-                   JSON_OBJECT(), UTC_TIMESTAMP(3), 'APPROVED', 'MANUAL',
+                   tr.input_snapshot, UTC_TIMESTAMP(3), 'APPROVED', 'MANUAL',
                    UTC_TIMESTAMP() - INTERVAL 2 HOUR, UTC_TIMESTAMP() - INTERVAL 1 HOUR,
-                   UTC_DATE(), ?, 1000, 0, 0, ? - 1000, 1000
+                   UTC_DATE(), ?, 1000, 0, 0, ? - 1000, 1000, UTC_TIMESTAMP() - INTERVAL 3 HOUR
             FROM bank_settlement_db.trade_reconciliations tr
-            JOIN bank_settlement_db.settlement_request r ON r.message_id = ?
+            JOIN bank_settlement_db.settlement_request r ON r.platform_id = ? AND r.external_request_id = ?
             JOIN bank_settlement_db.platform_merchant_contract c ON c.platform_id = r.platform_id
                  AND c.contract_version = 'REFUND-TEST'
             JOIN bank_interface_db.interface_platform_order o ON o.order_record_id = tr.platform_order_id
             JOIN bank_settlement_db.merchant m ON m.platform_id = r.platform_id AND m.merchant_code = o.merchant_id
+                 AND m.merchant_id = c.merchant_id
             WHERE tr.platform_order_id = ?
-            """, c.amount(), c.amount(), c.messageId(), c.orderId()));
+            """, c.amount(), c.amount(), platformId, "MOCK-PAID-" + c.payment(), c.orderId()));
         // 평문 구버전 환불 테스트에 쓰던 지급 계좌 준비 방식은 유지한다.
         if (!useSeededAccount) {
             bank.update("""
@@ -638,4 +646,15 @@ class ExternalRefundMockDataIntegrationTest {
 
     private record Case(long orderId, long paymentId, String pg, String payment, String platform, String order,
                         String mid, BigDecimal amount, long messageId) {}
+
+    private long sourceTradeCount() {
+        // 은행 주문 테이블은 결제 이후 상태만 받으므로 결제 전(CREATED) 주문은 수집 대상이 아니다.
+        return platform.queryForObject("""
+            SELECT COUNT(*) FROM platform_db.platform_trade WHERE status IN ('PAID', 'COMPLETED', 'CANCELED')
+            """, Long.class);
+    }
+
+    private long sourcePaymentCount() {
+        return pg.queryForObject("SELECT COUNT(*) FROM pg_db.pg_transaction", Long.class);
+    }
 }

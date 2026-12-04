@@ -1,12 +1,15 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: PG 합산 정산명세의 원문, 합계와 결제별 상세를 검증하고 저장합니다.
+ * 날짜: 2026-12-03
+ * 기능: PG 합산 정산명세의 원문과 합계를 검증하고 결제별 상세를 묶음으로 저장합니다.
  */
 package com.woori.wooriduri.external.service;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import javax.sql.DataSource;
 
@@ -25,6 +28,8 @@ public class PgBatchImportService {
         "mid", "account_ref", "currency", "declared_count", "declared_amount", "items");
     private static final Set<String> ITEM_FIELDS = Set.of("payment_id", "statement_amount", "statement_fee");
     private static final int PAGE_SIZE = 100;
+    /** 한 SQL로 저장할 명세 상세 수. 은행 DB와의 왕복 횟수를 줄인다. */
+    private static final int WRITE_CHUNK = 250;
 
     private final JdbcTemplate pg;
     private final JdbcTemplate bank;
@@ -130,6 +135,11 @@ public class PgBatchImportService {
             "은행 등록 플랫폼·PG·MID·재원계좌와 일치하지 않습니다.");
     }
 
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-03
+     * 기능: 처음 받은 배치의 헤더와 결제별 상세를 저장하고 이미 받은 배치면 내용이 같은지만 확인합니다.
+     */
     private boolean storeBatch(Source source, JsonNode batch, long messageId, String hash) {
         String batchId = batch.path("batch_id").asText();
         var existing = bank.queryForList("""
@@ -149,15 +159,23 @@ public class PgBatchImportService {
             """, messageId, source.pgId(), batchId, source.platform(), source.mid(), source.account(),
             batch.path("declared_count").intValue(), new BigDecimal(batch.path("declared_amount").asText()));
         Long batchIdInBank = bank.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-        for (JsonNode item : batch.path("items")) {
-            // 명세 신고액과 수수료를 보존한다. 정산계가 독립 수신 결제 및 실제 입금과 비교한다.
+        // 명세 신고액과 수수료를 보존한다. 정산계가 독립 수신 결제 및 실제 입금과 비교한다.
+        List<JsonNode> items = new ArrayList<>();
+        batch.path("items").forEach(items::add);
+        for (int start = 0; start < items.size(); start += WRITE_CHUNK) {
+            var chunk = items.subList(start, Math.min(start + WRITE_CHUNK, items.size()));
+            List<Object> values = new ArrayList<>();
+            for (JsonNode item : chunk) {
+                Collections.addAll(values, batchIdInBank, item.path("payment_id").asText(),
+                    new BigDecimal(item.path("statement_amount").asText()),
+                    new BigDecimal(item.path("statement_fee").asText()));
+            }
             bank.update("""
                 INSERT INTO bank_interface_db.interface_pg_batch_item
                     (batch_record_id, payment_id, statement_amount, statement_fee)
-                VALUES (?, ?, ?, ?)
-                """, batchIdInBank, item.path("payment_id").asText(),
-                new BigDecimal(item.path("statement_amount").asText()),
-                new BigDecimal(item.path("statement_fee").asText()));
+                VALUES %s
+                """.formatted(String.join(", ", Collections.nCopies(chunk.size(), "(?, ?, ?, ?)"))),
+                values.toArray());
         }
         return true;
     }

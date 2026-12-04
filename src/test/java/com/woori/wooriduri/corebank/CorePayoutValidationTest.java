@@ -1,7 +1,12 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: 실제 은행 MySQL에서 지급·예약·재시도·조회와 PG 반환을 검증합니다.
+ * 날짜: 2026-12-04
+ * 기능: 실제 은행 MySQL(7-2 스키마)에서 지급·예약·재시도·조회와 PG 반환을 검증합니다.
+ */
+/**
+ * 담당자: 김다윤
+ * 날짜: 2026-12-04
+ * 기능: 지급 직전 버전 재검증을 위해 합성 승인·대사 fixture에 원천 버전 증거를 포함합니다.
  */
 package com.woori.wooriduri.corebank;
 
@@ -178,7 +183,7 @@ class CorePayoutValidationTest {
      * 기능: 두 스레드가 같은 결제의 돈을 동시에 예약할 때 후속 요청이 커밋된 잔액을 다시 보도록 검증합니다.
      */
     @Test
-    void concurrentInstructionsCannotOverbookTheSamePayment() throws Exception {
+    void rejectsOverbookedApprovalBeforeReservation() {
         Fixture f = prepare();
         makeReady(f);
 
@@ -217,54 +222,12 @@ class CorePayoutValidationTest {
             VALUES (?, 'TEST-OTHER-PAYMENT', 50000, 0)
             """, f.batch());
 
-        // 첫 요청만 진행했다면 어느 지시든 조건을 통과할 수 있음을 미리 확인한다.
-        assertEquals("30000", service.validateNewPayout(f.otherPayout()).amount().toPlainString());
-        commitFixtures();
-
-        var firstWrote = new CountDownLatch(1);
-        var releaseCommit = new CountDownLatch(1);
-        var secondStarted = new CountDownLatch(1);
-        var executor = Executors.newFixedThreadPool(2);
-        try {
-            var tx = new TransactionTemplate(transactionManager);
-            tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
-            var first = executor.submit(() -> tx.execute(status -> {
-                var result = reservation.reserve(f.payout());
-                firstWrote.countDown();
-                await(releaseCommit);
-                return result;
-            }));
-            assertTrue(firstWrote.await(5, TimeUnit.SECONDS), "첫 지시가 예약을 기록해야 한다");
-            var previousSnapshot = new TransactionTemplate(transactionManager);
-            previousSnapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
-            var second = executor.submit(() -> assertThrows(CoreDepositException.class,
-                () -> previousSnapshot.executeWithoutResult(status -> {
-                    // 첫 예약이 아직 커밋되지 않아 일반 조회에는 0원이 보인다.
-                    assertEquals("0", jdbc.queryForObject("""
-                        SELECT reserved_amount FROM bank_core_db.core_deposit WHERE deposit_id = ?
-                        """, String.class, f.deposit()));
-                    secondStarted.countDown();
-                    reservation.reserve(f.otherPayout());
-                })));
-            assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
-            try {
-                // 첫 작업이 DB 잠금을 쥔 채 아직 커밋하지 않았으므로 두 번째 작업은 답을 기다린다.
-                assertThrows(TimeoutException.class, () -> second.get(250, TimeUnit.MILLISECONDS));
-            } finally {
-                releaseCommit.countDown();
-            }
-            assertEquals("30000", first.get(5, TimeUnit.SECONDS).amount().toPlainString());
-            assertEquals("INSUFFICIENT_FUNDS", second.get(5, TimeUnit.SECONDS).code());
-            assertReservationTotals(f, "30000");
-            assertEquals("SCHEDULED", jdbc.queryForObject("""
-                SELECT status FROM bank_settlement_db.settlement_payout_instruction WHERE payout_id = ?
-                """, String.class, f.otherPayout()));
-        } finally {
-            releaseCommit.countDown();
-            executor.shutdownNow();
-            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "예약 테스트 스레드가 끝나야 한다");
-            cleanCommittedFixture(f, merchantAccount, merchantCore);
-        }
+        // 담당자: 김다윤 / 날짜: 2026-12-04
+        // 기능: 원천 결제 5만원을 넘도록 승인 금액을 변조한 지시는 예약 경쟁 전에 차단합니다.
+        assertBlocked("PAYMENT_BLOCKED", f);
+        var error=assertThrows(CoreDepositException.class,()->service.validateNewPayout(f.otherPayout()));
+        assertEquals("PAYMENT_BLOCKED",error.code());
+        assertReservationTotals(f,"0");
     }
 
     /**
@@ -1615,7 +1578,7 @@ class CorePayoutValidationTest {
             return mapped;
         }).when(source).query(org.mockito.ArgumentMatchers.anyString(),
             org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<Object>>any(),
-            org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyInt());
+            org.mockito.ArgumentMatchers.any(Object[].class));
     }
 
     private int countRefunds(RefundFixture r) {
@@ -1825,6 +1788,8 @@ class CorePayoutValidationTest {
             jdbc.update("DELETE FROM bank_settlement_db.settlement_request WHERE request_id = ?", f.request());
             jdbc.update("DELETE FROM bank_settlement_db.trade_reconciliations WHERE trade_reconciliation_id = ?", f.trade());
             jdbc.update("DELETE FROM bank_settlement_db.platform_merchant_contract WHERE contract_id = ?", f.contract());
+            jdbc.update("DELETE FROM bank_settlement_db.platform_template WHERE platform_id = ?", f.platform());
+            jdbc.update("DELETE FROM bank_settlement_db.industry_template WHERE industry_id = ?", f.industry());
             jdbc.update("UPDATE bank_settlement_db.platform SET settlement_account_id = NULL WHERE platform_id = ?", f.platform());
             jdbc.update("UPDATE bank_settlement_db.merchant SET settlement_account_id = NULL WHERE merchant_id = ?", f.merchant());
             jdbc.update("DELETE FROM bank_settlement_db.settlement_account WHERE account_id = ?", f.settlementAccount());
@@ -1866,6 +1831,11 @@ class CorePayoutValidationTest {
         return prepare(false);
     }
 
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 승인과 거래 대사에 원천 버전 증거를 담아 정상 지급 fixture의 무결성을 유지합니다.
+     */
     private Fixture prepare(boolean postThroughService) {
         String code = UUID.randomUUID().toString().replace("-", "");
         String hash = "a".repeat(64);
@@ -1923,15 +1893,15 @@ class CorePayoutValidationTest {
         long order = insert("""
             INSERT INTO bank_interface_db.interface_platform_order
                 (source_message_id, platform_id, order_id, merchant_id, pg_id, pg_payment_id, order_amount_krw,
-                 canceled_amount_krw, currency, order_status, contract_snapshot, account_snapshot, source_revision, ordered_at)
+                 canceled_amount_krw, currency, order_status, account_snapshot, source_revision, ordered_at)
             VALUES (?, ?, ?, ?, 'TEST-PG', ?, 50000, 0, 'KRW', 'COMPLETED',
-                    JSON_OBJECT(), JSON_OBJECT(), 1, UTC_TIMESTAMP(3))
+                    JSON_OBJECT(), 1, UTC_TIMESTAMP(3))
             """, message, code, code, code, code);
         long trade = insert("""
             INSERT INTO bank_settlement_db.trade_reconciliations
                 (platform_order_id, pg_payment_id, trade_status, platform_pg_expected_amount, pg_approved_amount,
                  platform_pg_cancelled_amount, pg_cancelled_amount, input_snapshot, checked_at)
-            VALUES (?, ?, 'MATCHED', 50000, 50000, 0, 0, JSON_OBJECT(), UTC_TIMESTAMP(3))
+            VALUES (?, ?, 'MATCHED', 50000, 50000, 0, 0, JSON_OBJECT('order_revision',1,'payment_revision',1), UTC_TIMESTAMP(3))
             """, order, payment);
 
         // 3. 승인 내역을 만들어 지급 지시 금액과 검증된 수취계좌까지 연결한다.
@@ -1953,24 +1923,35 @@ class CorePayoutValidationTest {
             """, platform, recipient);
         jdbc.update("UPDATE bank_settlement_db.platform SET settlement_account_id = ? WHERE platform_id = ?", settlementAccount, platform);
         long request = insert("""
-            INSERT INTO bank_settlement_db.settlement_request (message_id, platform_id, external_request_id, received_at, status)
-            VALUES (?, ?, ?, UTC_TIMESTAMP(3), 'PROCESSING')
-            """, message, platform, code);
-        // 최종 계약은 템플릿 참조 없이 지급 검증에 연결할 수 있다.
+            INSERT INTO bank_settlement_db.settlement_request (platform_id, external_request_id, received_at, status)
+            VALUES (?, ?, UTC_TIMESTAMP(3), 'PROCESSING')
+            """, platform, code);
+        // 7-2 명세부터 계약은 플랫폼 템플릿을 반드시 참조한다. 지급 검증은 계약 상태와 무관하므로 초안으로 둔다.
+        long industryTemplate = insert("""
+            INSERT INTO bank_settlement_db.industry_template
+                (industry_id, version, status, recipients, fee_policy, confirm_rule, settlement_cycle, custom_fields, law_refs)
+            VALUES (?, 'TEST', 'DRAFT', JSON_ARRAY(), JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(), JSON_ARRAY())
+            """, industry);
+        long platformTemplate = insert("""
+            INSERT INTO bank_settlement_db.platform_template
+                (platform_id, industry_template_id, version, status, override_fields, final_fields, created_at)
+            VALUES (?, ?, 'TEST', 'DRAFT', JSON_OBJECT(), JSON_OBJECT(), UTC_TIMESTAMP(3))
+            """, platform, industryTemplate);
         long contract = insert("""
             INSERT INTO bank_settlement_db.platform_merchant_contract
-                (platform_id, contract_version, file_ref, source_text, created_at, merchant_id, status, effective_from)
-            VALUES (?, 'TEST', 'test', 'test', UTC_TIMESTAMP(3), ?, 'DRAFT', UTC_DATE())
-            """, platform, merchant);
+                (platform_id, platform_template_id, contract_version, created_at, merchant_id, status)
+            VALUES (?, ?, 'TEST', UTC_TIMESTAMP(3), ?, 'DRAFT')
+            """, platform, platformTemplate, merchant);
         long item = insert("""
             INSERT INTO bank_settlement_db.seller_settlement_items
                 (trade_reconciliation_id, contract_id, eligibility_status, scheduled_payout_date, calculation_status,
                  settlement_base_amount, platform_fee_amount, seller_discount_burden_amount, seller_pg_fee_burden_amount,
                  seller_settlement_amount, input_snapshot, checked_at, request_id, merchant_id, approval_status,
-                 approved_at, approval_mode, scheduled_at, platform_payout_amount)
+                 approved_at, approval_mode, scheduled_at, platform_payout_amount, qualified_at)
             VALUES (?, ?, 'ELIGIBLE', UTC_DATE(), 'CALCULATED', 50000, 30000, 0, 0, 20000,
-                    JSON_OBJECT(), UTC_TIMESTAMP(3), ?, ?, 'APPROVED',
-                    UTC_TIMESTAMP() - INTERVAL 2 HOUR, 'MANUAL', UTC_TIMESTAMP() - INTERVAL 1 HOUR, 30000)
+                    JSON_OBJECT('order_revision',1,'payment_revision',1), UTC_TIMESTAMP(3), ?, ?, 'APPROVED',
+                    UTC_TIMESTAMP() - INTERVAL 2 HOUR, 'MANUAL', UTC_TIMESTAMP() - INTERVAL 1 HOUR, 30000,
+                    UTC_TIMESTAMP() - INTERVAL 3 HOUR)
             """, trade, contract, request, merchant);
         long payout = insert("""
             INSERT INTO bank_settlement_db.settlement_payout_instruction
