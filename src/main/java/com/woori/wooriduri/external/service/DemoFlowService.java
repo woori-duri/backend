@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-03
- * 기능: 시연 버튼을 날짜와 단계 순서대로만 실행하게 하고 시작일과 진행 상태를 관리합니다.
+ * 날짜: 2026-12-04
+ * 기능: 시연 버튼을 날짜와 단계 순서대로 한 서버에서만 실행하게 하고 시작일과 진행 상태를 관리합니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -23,7 +23,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
- * app.demo.enabled=true인 서버에서만 순서를 검사한다. 꺼져 있으면 버튼 API는 기존처럼 동작한다.
+ * 설정과 관계없이 한 번에 한 서버만 버튼 작업을 실행하고 날짜 순서를 검사한다.
+ * 자동 마감·수집을 켠 서버만 여러 날짜가 한꺼번에 처리되므로 순서를 검사하지 않는다.
  * 진행 기록은 팀 스키마가 아닌 은행 DB의 wooriduri_demo 스키마에 둔다.
  */
 @Service
@@ -41,21 +42,21 @@ public class DemoFlowService {
         }
     }
 
-    private final boolean enabled;
+    private final boolean checksOrder;
     private final JdbcTemplate bank;
     private final JdbcTemplate pg;
     private final ExternalDailyImportService daily;
 
-    public DemoFlowService(@Value("${app.demo.enabled:false}") boolean enabled,
+    public DemoFlowService(@Value("${app.demo.enabled:false}") boolean demoMode,
             @Value("${app.external.auto-import.enabled:false}") boolean autoImport,
             @Value("${app.external.mock-pg-settlement.scheduled:false}") boolean autoClose,
             @Qualifier("bankJdbcTemplate") JdbcTemplate bank, @Qualifier("pgJdbcTemplate") JdbcTemplate pg,
             ExternalDailyImportService daily) {
-        if (enabled && (autoImport || autoClose)) {
+        if (demoMode && (autoImport || autoClose)) {
             // 자동 실행이 켜져 있으면 서버 기동 때 지난 날짜가 한꺼번에 처리되어 날짜별 시연을 할 수 없다.
             throw new IllegalStateException("시연 모드에서는 자동 수집과 모의 PG 자동 마감 옵션을 꺼야 합니다.");
         }
-        this.enabled = enabled;
+        this.checksOrder = !autoImport && !autoClose;
         this.bank = bank;
         this.pg = pg;
         this.daily = daily;
@@ -63,12 +64,12 @@ public class DemoFlowService {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-12-03
-     * 기능: 다음 차례인 날짜와 단계만 실행하고 성공한 경우에만 완료로 기록합니다.
+     * 날짜: 2026-12-04
+     * 기능: 한 서버에서만 다음 차례인 날짜와 단계를 실행하고 성공한 경우에만 완료로 기록합니다.
      */
     public <T> T run(LocalDate date, Step step, Supplier<T> action, Predicate<T> succeeded) {
-        if (!enabled) {
-            return action.get();
+        if (!checksOrder) {
+            return locked(action);
         }
         return locked(() -> {
             DemoProgressResponse now = progress();
@@ -98,7 +99,7 @@ public class DemoFlowService {
      * 기능: 저장된 완료 기록으로 다음에 실행할 날짜와 단계를 계산합니다.
      */
     public DemoProgressResponse progress() {
-        if (!enabled) {
+        if (!checksOrder) {
             return new DemoProgressResponse(false, null, null, null, List.of());
         }
         createTables();
@@ -126,8 +127,8 @@ public class DemoFlowService {
      * 기능: 시작일 이전 거래를 미리 수집한 뒤 시연 시작일을 저장합니다.
      */
     public DemoProgressResponse start(LocalDate date) {
-        if (!enabled) {
-            throw new DemoRuleException("DEMO_DISABLED", "시연 모드가 꺼져 있습니다.");
+        if (!checksOrder) {
+            throw new DemoRuleException("DEMO_DISABLED", "자동 마감·수집이 켜져 있어 날짜별 시연을 시작할 수 없습니다.");
         }
         return locked(() -> {
             if (!progress().completed().isEmpty()) {

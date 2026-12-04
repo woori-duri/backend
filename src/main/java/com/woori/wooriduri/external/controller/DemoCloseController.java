@@ -109,7 +109,7 @@ public class DemoCloseController {
     public ExternalCollectResponse collect(@RequestBody(required = false) ExternalCollectRequest request) {
         LocalDateTime asOf = request == null || request.asOf() == null
             ? LocalDateTime.now(BUSINESS_ZONE).withNano(0) : request.asOf();
-        // 하루치 수집은 다음 날 00:00 기준이다. 다른 시각은 시연 모드에서 순서 오류로 거절된다.
+        // 하루치 수집은 다음 날 00:00 기준이다. 다른 시각은 순서 오류로 거절된다.
         LocalDate day = asOf.toLocalTime().equals(LocalTime.MIDNIGHT) ? asOf.toLocalDate().minusDays(1) : null;
         return flow.run(day, Step.COLLECT, () -> daily.collect(asOf),
             collected -> collected.steps().stream().allMatch(step -> "OK".equals(step.status())));
