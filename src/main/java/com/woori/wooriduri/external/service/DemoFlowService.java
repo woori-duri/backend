@@ -31,9 +31,9 @@ import org.springframework.stereotype.Service;
 public class DemoFlowService {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Seoul");
 
-    /** 한 날짜에서 눌러야 하는 버튼 순서. 정산과 지급 API가 생기면 뒤에 추가한다. */
+    /** 한 날짜에서 눌러야 하는 버튼 순서. */
     public enum Step {
-        PG_CLOSE("마감"), COLLECT("수집");
+        PG_CLOSE("마감"), COLLECT("수집"), SETTLE("정산"), PAYOUT("지급");
 
         private final String label;
 

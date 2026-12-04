@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-04
- * 기능: 시연 버튼 API가 PG 마감·대외계 수집 결과를 JSON으로 돌려주고 입력 오류와 중복 실행을 400·409로 응답하는지 검증합니다.
+ * 기능: 시연 버튼 API가 PG 마감·대외계 수집·정산·지급 결과를 JSON으로 돌려주고 입력 오류와 중복 실행을 400·409로 응답하는지 검증합니다.
  */
 package com.woori.wooriduri.external.controller;
 
@@ -12,9 +12,12 @@ import java.util.List;
 import java.util.function.Supplier;
 
 import com.woori.wooriduri.external.dto.CollectStepResponse;
+import com.woori.wooriduri.external.dto.DemoPayoutResponse;
+import com.woori.wooriduri.external.dto.DemoSettleResponse;
 import com.woori.wooriduri.external.dto.ExternalCollectResponse;
 import com.woori.wooriduri.external.service.DemoFlowService;
 import com.woori.wooriduri.external.service.DemoRuleException;
+import com.woori.wooriduri.external.service.DemoSettlementService;
 import com.woori.wooriduri.external.service.ExternalDailyImportService;
 import com.woori.wooriduri.external.service.ExternalJobBusyException;
 import com.woori.wooriduri.external.service.MockPgSettlementService;
@@ -38,7 +41,8 @@ class DemoCloseControllerTest {
     private final MockPgSettlementService mockPg = mock(MockPgSettlementService.class);
     private final ExternalDailyImportService daily = mock(ExternalDailyImportService.class);
     private final DemoFlowService flow = mock(DemoFlowService.class);
-    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new DemoCloseController(mockPg, daily, flow, null)).build();
+    private final DemoSettlementService settlement = mock(DemoSettlementService.class);
+    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new DemoCloseController(mockPg, daily, flow, null, settlement)).build();
 
     @BeforeEach
     void runActionDirectly() {
@@ -79,7 +83,7 @@ class DemoCloseControllerTest {
     void collectsWithGivenKoreanTime() throws Exception {
         var asOf = LocalDateTime.of(2026, 12, 5, 5, 10);
         when(daily.collect(asOf)).thenReturn(new ExternalCollectResponse(asOf,
-            List.of(CollectStepResponse.ok("PG_REMITTANCE", 3L, "계정계 입금 접수(재수집 포함) 3, 처리 불가 0")), 3));
+            List.of(CollectStepResponse.ok("PG_REMITTANCE", 3L, "계정계 신규 입금 3, 처리 불가 0")), 3));
 
         mvc.perform(post("/api/demo/external-collect").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"asOf\":\"2026-12-05T05:10:00\"}"))
@@ -88,6 +92,20 @@ class DemoCloseControllerTest {
             .andExpect(jsonPath("$.steps[0].count").value(3))
             .andExpect(jsonPath("$.readyBatches").value(3));
         verify(daily).collect(asOf);
+    }
+
+    @Test
+    void settlesAndPaysSelectedDay() throws Exception {
+        var day = LocalDate.of(2026, 12, 1);
+        when(settlement.settle(day)).thenReturn(new DemoSettleResponse(day, 5, 4, 3, 1));
+        when(settlement.pay(day)).thenReturn(new DemoPayoutResponse(day, 6, "412000", 0));
+
+        mvc.perform(post("/api/demo/settle").contentType(MediaType.APPLICATION_JSON).content("{\"date\":\"2026-12-01\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.approved").value(3));
+        mvc.perform(post("/api/demo/payout").contentType(MediaType.APPLICATION_JSON).content("{\"date\":\"2026-12-01\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.amount").value("412000"));
+        mvc.perform(post("/api/demo/payout").contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
     }
 
     @Test

@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-04
- * 기능: 격리된 7-2 목데이터로 시연 버튼이 날짜 순서대로만 실행되고 거절된 요청은 데이터를 바꾸지 않으며 날짜별 입금과 환불이 날짜에 맞게 끝까지 처리되는지 검증합니다.
+ * 기능: 격리된 7-2 목데이터로 시연 버튼이 날짜 순서대로만 실행되고 거절된 요청은 데이터를 바꾸지 않으며 날짜별 입금·지급·환불이 날짜에 맞게 끝까지 처리되는지 검증합니다.
  */
 package com.woori.wooriduri.external;
 
@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 import com.woori.wooriduri.external.controller.DemoCloseController;
+import com.woori.wooriduri.external.dto.DemoDayRequest;
 import com.woori.wooriduri.external.dto.DemoStartRequest;
 import com.woori.wooriduri.external.dto.ExternalCollectRequest;
 import com.woori.wooriduri.external.dto.PgCloseRequest;
@@ -53,6 +54,8 @@ class DemoFlowIntegrationTest {
             BigDecimal before = deposited();
             collect(day);
             assertEquals(deposited().subtract(before), new BigDecimal(demo.deposits(day).amount()));
+            rejected("OUT_OF_ORDER", () -> demo.payout(new DemoDayRequest(day)));
+            settleAndPay(day);
             assertEquals(day.plusDays(1), demo.progress().nextDate());
             // 그날까지 요청된 취소만 들어온다.
             assertEquals(platform.queryForObject("""
@@ -79,6 +82,26 @@ class DemoFlowIntegrationTest {
         assertEquals(requested, refunds("COMPLETED"));
         rejected("ALREADY_DONE", () -> close(FIRST));
         rejected("ALREADY_STARTED", () -> demo.start(new DemoStartRequest(FIRST)));
+    }
+
+    private void settleAndPay(LocalDate day) {
+        BigDecimal before = paid();
+        var settled = demo.settle(new DemoDayRequest(day));
+        assertEquals(before, paid());
+        var payout = demo.payout(new DemoDayRequest(day));
+        assertEquals(paid().subtract(before), new BigDecimal(payout.amount()));
+        // 고른 날짜보다 늦게 지급할 돈은 나가지 않는다.
+        assertEquals(0, bank.queryForObject("""
+            SELECT COUNT(*) FROM bank_core_db.core_transfer t
+            JOIN bank_settlement_db.settlement_payout_instruction i ON i.payout_id = t.payout_id
+            JOIN bank_settlement_db.seller_settlement_items s ON s.seller_settlement_item_id = i.seller_settlement_item_id
+            WHERE s.scheduled_payout_date > ?
+            """, Integer.class, day));
+        System.out.println("DEMO " + settled + " " + payout);
+    }
+
+    private BigDecimal paid() {
+        return bank.queryForObject("SELECT COALESCE(SUM(amount), 0) FROM bank_core_db.core_transfer", BigDecimal.class);
     }
 
     private Integer refunds(String status) {
