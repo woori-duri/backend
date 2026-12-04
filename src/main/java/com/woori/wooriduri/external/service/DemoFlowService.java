@@ -46,12 +46,13 @@ public class DemoFlowService {
     private final JdbcTemplate bank;
     private final JdbcTemplate pg;
     private final ExternalDailyImportService daily;
+    private final MockPgSettlementService mockPg;
 
     public DemoFlowService(@Value("${app.demo.enabled:false}") boolean demoMode,
             @Value("${app.external.auto-import.enabled:false}") boolean autoImport,
             @Value("${app.external.mock-pg-settlement.scheduled:false}") boolean autoClose,
             @Qualifier("bankJdbcTemplate") JdbcTemplate bank, @Qualifier("pgJdbcTemplate") JdbcTemplate pg,
-            ExternalDailyImportService daily) {
+            ExternalDailyImportService daily, MockPgSettlementService mockPg) {
         if (demoMode && (autoImport || autoClose)) {
             // 자동 실행이 켜져 있으면 서버 기동 때 지난 날짜가 한꺼번에 처리되어 날짜별 시연을 할 수 없다.
             throw new IllegalStateException("시연 모드에서는 자동 수집과 모의 PG 자동 마감 옵션을 꺼야 합니다.");
@@ -60,6 +61,7 @@ public class DemoFlowService {
         this.bank = bank;
         this.pg = pg;
         this.daily = daily;
+        this.mockPg = mockPg;
     }
 
     /**
@@ -123,8 +125,8 @@ public class DemoFlowService {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-12-03
-     * 기능: 시작일 이전 거래를 미리 수집한 뒤 시연 시작일을 저장합니다.
+     * 날짜: 2026-12-04
+     * 기능: 시작일 전에 밀린 결제를 마감하고 거래와 입금을 미리 수집한 뒤 시연 시작일을 저장합니다.
      */
     public DemoProgressResponse start(LocalDate date) {
         if (!checksOrder) {
@@ -137,8 +139,10 @@ public class DemoFlowService {
             if (alreadyProcessed(date)) {
                 throw new DemoRuleException("ALREADY_PROCESSED", "시작일 이후의 마감 또는 수집 데이터가 이미 있습니다.");
             }
+            // 밀린 거래의 돈도 들어와 있어야 첫날부터 지급할 수 있다.
+            int insufficient = mockPg.settleBefore(date).insufficient();
             var collected = daily.collect(date.atStartOfDay());
-            if (collected.steps().stream().anyMatch(step -> !"OK".equals(step.status()))) {
+            if (insufficient > 0 || collected.steps().stream().anyMatch(step -> !"OK".equals(step.status()))) {
                 throw new DemoRuleException("PREPARE_FAILED", "시작일 이전 데이터를 모두 수집하지 못했습니다. 다시 시도해 주세요.");
             }
             bank.update("REPLACE INTO wooriduri_demo.start_point (id, start_date, saved_at) VALUES (1, ?, UTC_TIMESTAMP(3))", date);

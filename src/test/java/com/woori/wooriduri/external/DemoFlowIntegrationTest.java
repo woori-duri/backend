@@ -56,6 +56,8 @@ class DemoFlowIntegrationTest {
             assertEquals(deposited().subtract(before), new BigDecimal(demo.deposits(day).amount()));
             rejected("OUT_OF_ORDER", () -> demo.payout(new DemoDayRequest(day)));
             settleAndPay(day);
+            // 시작일 전에 밀린 정산이 있어 첫날부터 지급한다.
+            assertTrue(paid().signum() > 0);
             assertEquals(day.plusDays(1), demo.progress().nextDate());
             // 그날까지 요청된 취소만 들어온다.
             assertEquals(platform.queryForObject("""

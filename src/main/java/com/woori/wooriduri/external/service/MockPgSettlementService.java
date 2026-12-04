@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-04
- * 기능: 모의 PG가 하루치 승인 결제를 가맹점별로 묶어 은행에 송금하고 정산명세·송금 완료·취소 미송금 전문을 생성합니다.
+ * 기능: 모의 PG가 하루치 또는 밀린 승인 결제를 가맹점별로 묶어 은행에 송금하고 정산명세·송금 완료·취소 미송금 전문을 생성합니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -91,10 +91,35 @@ public class MockPgSettlementService {
         }
     }
 
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-04
+     * 기능: 지정한 날짜 전에 승인됐지만 은행에 송금한 적 없는 결제를 전날 명세로 한꺼번에 마감합니다.
+     */
+    public SettlementResult settleBefore(LocalDate date) {
+        if (!running.tryLock()) {
+            throw new ExternalJobBusyException("모의 PG 마감");
+        }
+        try {
+            // 예전 결제에는 배치번호만 있고 송금 이력이 없다. 실제로 송금한 배치는 건드리지 않는다.
+            pg.update("""
+                UPDATE pg_db.pg_transaction t SET t.batch_id = NULL
+                WHERE t.approved_at < ? AND t.status = 'APPROVED' AND t.batch_id IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM pg_db.pg_fund_transaction f
+                                  WHERE f.pg_id = t.pg_id AND f.batch_id = t.batch_id)
+                """, toUtc(date));
+            return settleRange(date.minusDays(1), LocalDate.EPOCH.atStartOfDay(), toUtc(date));
+        } finally {
+            running.unlock();
+        }
+    }
+
     private SettlementResult settleDay(LocalDate day) {
         // 원천 승인 시각은 UTC로 저장되어 있으므로 한국 영업일 범위를 UTC로 바꿔 조회한다.
-        LocalDateTime from = toUtc(day);
-        LocalDateTime to = toUtc(day.plusDays(1));
+        return settleRange(day, toUtc(day), toUtc(day.plusDays(1)));
+    }
+
+    private SettlementResult settleRange(LocalDate day, LocalDateTime from, LocalDateTime to) {
         List<Long> rejectedCancels = rejectedCancels(from, to);
         List<Long> merchants = pg.queryForList("""
             SELECT DISTINCT merchant_key FROM pg_db.pg_transaction
