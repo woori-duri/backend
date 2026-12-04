@@ -7,11 +7,14 @@ package com.woori.wooriduri.external.service;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.Map;
 import javax.sql.DataSource;
 
 import com.woori.wooriduri.corebank.repository.CorePayoutReservationRepository;
 import com.woori.wooriduri.corebank.repository.CoreRefundRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.JdbcTransactionManager;
@@ -22,6 +25,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class ExternalRefundImportService {
+    private static final Logger log = LoggerFactory.getLogger(ExternalRefundImportService.class);
     private static final int PAGE_SIZE = 100;
     private final JdbcTemplate platform;
     private final JdbcTemplate pg;
@@ -52,6 +56,7 @@ public class ExternalRefundImportService {
     /** 기준 시각보다 나중에 요청된 취소는 다음 수집으로 미룬다. null이면 전체를 수집한다. */
     public void collectRequests(LocalDateTime throughUtc) {
         long after = 0;
+        var counts = new HashMap<String, Integer>();
         while (true) {
             var rows = platform.query("""
                 SELECT t.trade_id, c.platform_code, t.order_id, t.pg_id, t.pg_payment_id,
@@ -67,37 +72,43 @@ public class ExternalRefundImportService {
                 after, throughUtc, throughUtc, PAGE_SIZE);
             for (var row : rows) {
                 after = row.id();
-                transaction.executeWithoutResult(status -> receiveRequest(row));
+                String state = transaction.execute(status -> receiveRequest(row));
+                if (state != null) counts.merge(state, 1, Integer::sum);
             }
-            if (rows.size() < PAGE_SIZE) return;
+            if (rows.size() < PAGE_SIZE) {
+                log.info("환불 요청 수집 완료: 접수 {}건, 보류 {}건, 거절 {}건", counts.getOrDefault("REQUESTED", 0),
+                    counts.getOrDefault("HELD", 0), counts.getOrDefault("REJECTED", 0));
+                return;
+            }
         }
     }
 
-    private void receiveRequest(Cancellation row) {
+    /** 새로 처리한 환불 상태를 돌려준다. 이미 처리했거나 아직 처리할 수 없으면 null이다. */
+    private String receiveRequest(Cancellation row) {
         // 지급·반환과 같은 주문 행을 먼저 잠가 지급이 동시에 확정되는 경우에도 최신 상태를 본다.
         var orderIds = bank.queryForList("""
             SELECT order_record_id FROM bank_interface_db.interface_platform_order
             WHERE platform_id = ? AND order_id = ? AND pg_id = ? AND pg_payment_id = ?
             """, Long.class, row.platform(), row.order(), row.pg(), row.payment());
-        if (orderIds.isEmpty() || !locks.lockOrder(orderIds.getFirst())) return;
+        if (orderIds.isEmpty() || !locks.lockOrder(orderIds.getFirst())) return null;
         long orderId = orderIds.getFirst();
         var message = receive("PLATFORM", row.platform(), "PLATFORM_REFUND", row.reference(),
             json.writeValueAsString(Map.of("platform_code", row.platform(), "order_id", row.order(),
                 "pg_id", row.pg(), "payment_id", row.payment(), "cancel_request_id", row.reference(),
                 "amount", row.amount().toPlainString(), "reason", row.reason() == null ? "" : row.reason())));
-        if (message == null) return;
+        if (message == null) return null;
 
         var payments = bank.queryForList("""
             SELECT payment_record_id, amount_krw FROM bank_interface_db.interface_pg_payment
             WHERE pg_id = ? AND payment_id = ? AND platform_id = ? AND order_id = ? FOR UPDATE
             """, row.pg(), row.payment(), row.platform(), row.order());
         // PG 승인 기록이 늦게 도착하면 원문을 접수 상태로 두고 다음 실행에서 다시 확인한다.
-        if (payments.isEmpty()) return;
+        if (payments.isEmpty()) return null;
         var payment = payments.getFirst();
         long paymentId = ((Number) payment.get("payment_record_id")).longValue();
         if (row.amount().compareTo((BigDecimal) payment.get("amount_krw")) != 0) {
             finish(message, "REJECTED", "플랫폼 취소액과 PG 원결제액이 다릅니다.");
-            return;
+            return "REJECTED";
         }
 
         var payouts = refunds.lockOrderPayouts(orderId);
@@ -128,6 +139,7 @@ public class ExternalRefundImportService {
                 """, orderId);
         }
         finish(message, paid ? "REJECTED" : "APPLIED", reason);
+        return state;
     }
 
     /** PG 고객 환불 결과만 읽는다. 이 작업에서는 돈이나 원장을 변경하지 않는다. */
