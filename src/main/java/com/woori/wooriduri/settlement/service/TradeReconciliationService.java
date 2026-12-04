@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-02
+ * 날짜: 2026-12-04
  * 기능: 은행 DB의 주문과 PG 결제의 식별자·금액·상태를 페이지 단위로 대사합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -9,6 +9,7 @@ import com.woori.wooriduri.settlement.repository.TradeReconciliationRepository;
 import com.woori.wooriduri.settlement.repository.TradeReconciliationRepository.ReconciledTrade;
 import com.woori.wooriduri.settlement.repository.TradeReconciliationRepository.Trade;
 import java.util.ArrayList;
+import java.util.Set;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.support.JdbcTransactionManager;
@@ -17,7 +18,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class TradeReconciliationService {
-    private static final int PAGE_SIZE = 250;
+    private static final int PAGE_SIZE = 1000;
     private final TradeReconciliationRepository repository;
     private final TransactionTemplate transaction;
 
@@ -33,17 +34,18 @@ public class TradeReconciliationService {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-01
-     * 기능: 전체 주문을 페이지별로 대사하고 재실행 시 주문별 기존 결과를 갱신합니다.
+     * 날짜: 2026-12-04
+     * 기능: 중복 참조를 한 번 확인하고 천 건 단위로 전체 주문을 대사하여 DB 왕복을 줄입니다.
      */
     public Result reconcile() {
+        Set<Long> duplicatePaymentOrders = repository.findDuplicatePaymentOrders();
         long after = 0;
         long matched = 0;
         long waiting = 0;
         long mismatched = 0;
         while (true) {
             long cursor = after;
-            Page page = transaction.execute(status -> reconcilePage(cursor));
+            Page page = transaction.execute(status -> reconcilePage(cursor, duplicatePaymentOrders));
             if (page == null || page.size() == 0) {
                 break;
             }
@@ -60,11 +62,11 @@ public class TradeReconciliationService {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-02
-     * 기능: 한 페이지의 대사 판정을 모아 같은 은행 DB 트랜잭션에서 일괄 저장합니다.
+     * 날짜: 2026-12-04
+     * 기능: 전체 범위의 중복 참조 결과로 한 페이지를 판정하고 같은 트랜잭션에서 일괄 저장합니다.
      */
-    private Page reconcilePage(long after) {
-        var trades = repository.findAfter(after, PAGE_SIZE);
+    private Page reconcilePage(long after, Set<Long> duplicatePaymentOrders) {
+        var trades = repository.findAfter(after, PAGE_SIZE, duplicatePaymentOrders);
         var results = new ArrayList<ReconciledTrade>(trades.size());
         long matched = 0;
         long waiting = 0;

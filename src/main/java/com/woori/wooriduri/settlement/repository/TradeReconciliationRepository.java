@@ -1,14 +1,17 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-02
- * 기능: 은행 DB의 주문과 PG 결제를 조회하고 거래 대사 결과를 페이지 단위로 저장합니다.
+ * 날짜: 2026-12-04
+ * 기능: 중복 결제 참조를 실행당 한 번 집계하고 주문·결제 대사 결과를 페이지 단위로 저장합니다.
  */
 package com.woori.wooriduri.settlement.repository;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,17 +35,34 @@ public class TradeReconciliationRepository {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-01
-     * 기능: 주문 PK 순서대로 결제 후보와 양쪽 원천 버전을 조회합니다.
+     * 날짜: 2026-12-04
+     * 기능: 페이지 경계를 넘는 중복 결제 참조 주문을 전체 범위에서 한 번 조회합니다.
      */
-    public List<Trade> findAfter(long orderRecordId, int limit) {
+    public Set<Long> findDuplicatePaymentOrders() {
+        return new HashSet<>(bank.queryForList("""
+            SELECT o.order_record_id
+            FROM bank_interface_db.interface_platform_order o
+            JOIN (
+                SELECT pg_id, pg_payment_id
+                FROM bank_interface_db.interface_platform_order
+                WHERE pg_payment_id IS NOT NULL
+                GROUP BY pg_id, pg_payment_id HAVING COUNT(*) > 1
+            ) duplicates ON duplicates.pg_id = o.pg_id AND duplicates.pg_payment_id = o.pg_payment_id
+            """, Long.class));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 주문 PK 순서대로 결제 후보와 원천 버전을 읽고 실행 전체의 중복 참조 결과를 반영합니다.
+     */
+    public List<Trade> findAfter(long orderRecordId, int limit, Set<Long> duplicatePaymentOrders) {
         return bank.query("""
             SELECT o.order_record_id, p.payment_record_id, o.platform_id, o.order_id,
                    o.pg_payment_id AS expected_payment_id, p.platform_id AS payment_platform_id,
                    p.order_id AS payment_order_id, o.currency AS order_currency,
                    p.currency AS payment_currency, o.order_status, p.payment_status, o.cancel_status,
                    o.order_amount_krw, p.amount_krw, o.canceled_amount_krw, p.cancel_amount_krw,
-                   COALESCE(refs.payment_reference_count, 0) AS payment_reference_count,
                    JSON_OBJECT('order_record_id', o.order_record_id, 'order_revision', o.source_revision,
                        'order_source_message_id', o.source_message_id,
                        'payment_record_id', p.payment_record_id, 'payment_revision', p.source_revision,
@@ -57,12 +77,6 @@ public class TradeReconciliationRepository {
             FROM bank_interface_db.interface_platform_order o
             LEFT JOIN bank_interface_db.interface_pg_payment p
               ON p.pg_id = o.pg_id AND p.payment_id = o.pg_payment_id
-            LEFT JOIN (
-              SELECT pg_id, pg_payment_id, COUNT(*) AS payment_reference_count
-              FROM bank_interface_db.interface_platform_order
-              WHERE pg_payment_id IS NOT NULL
-              GROUP BY pg_id, pg_payment_id
-            ) refs ON refs.pg_id = o.pg_id AND refs.pg_payment_id = o.pg_payment_id
             WHERE o.order_record_id > ?
             ORDER BY o.order_record_id LIMIT ?
             """, (rs, index) -> new Trade(
@@ -74,14 +88,14 @@ public class TradeReconciliationRepository {
                 rs.getString("payment_status"), rs.getString("cancel_status"),
                 rs.getBigDecimal("order_amount_krw"), rs.getBigDecimal("amount_krw"),
                 rs.getBigDecimal("canceled_amount_krw"), rs.getBigDecimal("cancel_amount_krw"),
-                rs.getLong("payment_reference_count"), rs.getString("input_snapshot")),
+                duplicatePaymentOrders.contains(rs.getLong("order_record_id")) ? 2 : 1, rs.getString("input_snapshot")),
             orderRecordId, limit);
     }
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-02
-     * 기능: 페이지의 주문들을 두 SQL로 일괄 생성·갱신해 재실행 중복을 방지합니다.
+     * 날짜: 2026-12-04
+     * 기능: 페이지의 주문들을 두 SQL로 일괄 저장하고 선형 문자열 조립으로 대량 처리 비용을 줄입니다.
      */
     public void saveAll(List<ReconciledTrade> rows) {
         if (rows.isEmpty()) {
@@ -103,7 +117,7 @@ public class TradeReconciliationRepository {
             + "? AS expected_amount, ? AS approved_amount, ? AS expected_canceled, ? AS pg_canceled, ? AS snapshot";
         String next = "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?";
         String source = first + IntStream.range(1, rows.size())
-            .mapToObj(index -> " UNION ALL " + next).reduce("", String::concat);
+            .mapToObj(index -> " UNION ALL " + next).collect(Collectors.joining());
         List<Object> updateArgs = new ArrayList<>(rows.size() * 9);
         for (ReconciledTrade row : rows) {
             Trade trade = row.trade();

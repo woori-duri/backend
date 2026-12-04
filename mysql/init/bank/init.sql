@@ -1055,7 +1055,7 @@ ALTER TABLE `bank_settlement_db`.`user_account`
 
 
 -- 개발용 가상 마스터 | 6개 업종·12개 플랫폼·36개 입점사 목록 유지.
--- 실제 정산 정책/원천 데이터는 AIR/PHM 4개 플랫폼에 집중한다.
+-- 기본 정산 정책은 AIR/PHM 4개 플랫폼에 구성하고, 하단 확장 설정에서 6개 플랫폼을 추가한다.
 -- 적재 순서: 02 마스터 → 04 기존 법령 → 05 템플릿 → 06 입점사별 계약.
 -- 암호화 계좌·계좌 검색 해시·로그인 해시는 기존 값을 보존한다.
 -- 대외계의 기존 일정 필드는 NULL이며 계약 settlement_cycle만 계산에 사용한다.
@@ -2435,7 +2435,7 @@ COMMIT;
 
 
 -- 7-2 입점사별 계약 목데이터. 필수 템플릿 FK 때문에 05 템플릿 이후 실행한다.
--- AIR/PHM 12개 입점사만 정책을 가진다. 나머지 업종은 등록 목록만 제공한다.
+-- 기본 AIR/PHM 12개 입점사 정책이며, 하단 확장 설정에서 입점사 18개 정책을 추가한다. 나머지 업종은 등록 목록만 제공한다.
 -- 각 승인본은 같은 플랫폼의 승인 템플릿에서 값을 복사한다.
 -- DRAFT/IN_REVIEW/REJECTED에는 승인자·승인 시각을 넣지 않는다.
 -- APPROVED는 입점사별 최대 1건. RETIRED는 이력이며 현재 정책 선택에서 제외한다.
@@ -2494,7 +2494,7 @@ COMMIT;
 SET NAMES utf8mb4;
 SET time_zone = '+00:00';
 START TRANSACTION;
--- 신규 플랫폼은 계좌 등록·정산 정책 심사 전인 DRAFT 상태로 등록한다.
+-- 신규 플랫폼은 아래 계좌·승인 정책·계약 설정을 완료한 뒤 ACTIVE로 전환한다.
 INSERT INTO bank_settlement_db.platform (`platform_id`, `platform_code`, `platform_name`, `industry_id`, `settlement_account_id`, `status`, `created_at`) VALUES
 (1013, 'PLT-AIR-003', '구름항공', 1, NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
 (1014, 'PLT-AIR-004', '새빛에어', 1, NULL, 'DRAFT', '2024-01-01 00:00:00.000'),
@@ -2532,3 +2532,135 @@ INSERT INTO bank_interface_db.interface_platform (`platform_id`, `pg_id`, `pg_me
 (1018, 'PG-001', 'MID-PHM-005', NULL, 1, 'DRAFT', '2024-01-01 00:00:00.000')
 ON DUPLICATE KEY UPDATE platform_id = platform_id;
 COMMIT;
+
+
+-- 담당자: 김다윤 / 날짜: 2026-12-04
+-- 기능: 추가 항공·의약 플랫폼 6개와 입점사 18개의 모의 계좌·승인 정책·계약을 구성합니다.
+-- 기존 거래·잔액·계약 이력을 보존하며 같은 파일을 재실행해도 중복 생성하지 않습니다.
+-- 계좌는 합성 SIM 번호를 기존 AES-256-GCM(nonce|ciphertext|tag) 및 HMAC-SHA256 규격으로 암호화했습니다.
+USE bank_settlement_db;
+SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
+SET time_zone = '+00:00';
+START TRANSACTION;
+CREATE TEMPORARY TABLE added_platform_policy (
+ platform_id BIGINT PRIMARY KEY, source_platform_id BIGINT NOT NULL
+);
+INSERT INTO added_platform_policy VALUES
+ (1013,1001),(1014,1002),(1015,1001),(1016,1003),(1017,1004),(1018,1003);
+CREATE TEMPORARY TABLE added_mock_account (
+ owner_type VARCHAR(20) NOT NULL, owner_ref VARCHAR(64) NOT NULL,
+ account_number VARBINARY(512) NOT NULL, account_number_hmac BINARY(32) NOT NULL,
+ PRIMARY KEY(owner_type,owner_ref)
+);
+INSERT INTO added_mock_account VALUES
+('FUND','1013',UNHEX('e70732b689876e1071a4ec3328fe6fb46fa1235d0032a66446be5e83466249578da791443d873af4fd'),UNHEX('b638bb63fa5504596c34ed2f97576db6201fac7a7d15c13270f6f4c29603a7e8')),
+('PLATFORM','1013',UNHEX('9bf38a6ced732679d5d34f39d7057306bdee5559235acd2117fbcf374035c4c1ef2ba2541d55909e8e1277b49f'),UNHEX('7c3f3a56850ed6c551cb04d38a240293e9a5e24bee21b59a35838a83da55b524')),
+('FUND','1014',UNHEX('efe60433e01d417fb8bc66e3b5aed46c300045a67836d7fdafbe1c6e4cfd64d5a5b98391ea972433d0'),UNHEX('adc1206a861b322b97a7c776e40288a85dc5c84829e6a5060d6e3e721767d94b')),
+('PLATFORM','1014',UNHEX('0b82d2048942be89c19e1f4a8a5a2d7670f3e0fe569ea2fe82f22d23a7bd0261e037f54f73499836c23a5d22f5'),UNHEX('9737d7d4df8452428692d73f850e8ed40f207313c131c590962c9a8a49577e1f')),
+('FUND','1015',UNHEX('b073f76107a486cf5bebde9f465917dc2d53eda186b9c079f15a0a868212ac7f56312d917f7a7aa14f'),UNHEX('030818553db81167944c268a279dc29667476ca68af9e31856638ea1f2d7a658')),
+('PLATFORM','1015',UNHEX('800647887589d336a07ea65672cd1a68d3e541f9743d889c301d53cfda3ec3bf953281b8212785fca5b7185fe2'),UNHEX('28e6aa1ba10fddc3260fc79fd65785b39852de37cce2828b482e3039fcfa5536')),
+('FUND','1016',UNHEX('9891565ff41857374e153b627f27d0414764899605ce4f8652bfb0400e69f52e94b5b43ad965f08a61'),UNHEX('8d5c12483a3f1d4562d74dceebbfd34a906b7eb9f11fbcc8373be18a595cac58')),
+('PLATFORM','1016',UNHEX('fa871a5a19a0a1db9bfa2ccab5551a876afc42757df8072a1b799aa7b4e5e4649d0ea03edc50265d3ed3302e15'),UNHEX('dade57c72cef3e7d6fc7a22c95bda438807160eaf38f940dbefebde91ee86d3a')),
+('FUND','1017',UNHEX('7e19c864aa2ece0b5bb7a7323680559e5e94d4869337b6d014f4cd3a8fe167692579103d8c65ec4749'),UNHEX('bef3b82a9ebe7f3e587d3f6666a768ea1877440f834854ba895e92e533b8807d')),
+('PLATFORM','1017',UNHEX('b6197e037ecada592a8c60a6aa7ef59c348b2c863b9bdc9119d03b44226e180c1f3dfe8881d43b515026cc694b'),UNHEX('7e53f241fe56ad45dd7001a3c099c847de6beb80e8a0b8a781437a98c4310aed')),
+('FUND','1018',UNHEX('2bc1f21d97c280dd27eb74e26c3ad529088e2a6787c32d7c74734f816ccc4660db6e0b2b8486761ad9'),UNHEX('bfcf46b12e6fb8c0c62470f79decf82484481fe6f7844f170e361ab86c4dda7a')),
+('PLATFORM','1018',UNHEX('9c087db8e0e48b64bab729fb0a2cb7d571818a0ef5145b735dc1f533626911509ca8ad01aa7bd22497ec111fa0'),UNHEX('8348a63e600176fa146640ab49b0760634b523d3da840368be26c5f02430b1bf')),
+('MERCHANT','10037',UNHEX('a3414814365082de7f91eb5c1351bbd5d3a2a22b6779f6274e7c6354b1419ead5f0a24c5b7625aede6cb6f4759fe'),UNHEX('c7f4cf738c6068801f7ed88ff39ce76d831f423be1c76c6a9c5c6b24675d383e')),
+('MERCHANT','10038',UNHEX('210bddffbd56a0bb92571d041f0e1370b6bd5139d96f2f3c428788a45b87f5c9ff49116e9b95f7d3946d6eecb313'),UNHEX('be4f135730fa07ce17e0b7996d33ce6f8c9414d9f0230af902784cec1767cbcf')),
+('MERCHANT','10039',UNHEX('bb5f6f7a610f64ab11a97b058890d516785cafb18c686bd0f104794aa32083f00fafecc2704f26e35083763ec0c6'),UNHEX('b0d13480ce1df711f4403c4f0ace8e207ba16ebc85eed7d6798d49e82c6966da')),
+('MERCHANT','10040',UNHEX('eee920e7b4d8387914def464b21a2d6c96f27f9955fc1a4cdf8fe1cadd01145e7909b64b4ef7981cd48ba0354cfc'),UNHEX('eb597a3d6630f078fecf353c8bc1e4948f3fcadb5e7d2da3b320fd2af5912057')),
+('MERCHANT','10041',UNHEX('2eb3006ffce0a20f0d4217157e5a5fee6e2ce0d05097eef899f2cc3e0addf201c303deec88abd4590d197f615287'),UNHEX('23eef31692ba350a31612f7fd6c78040f6f164c70949bdc8708ea0aed71e548f')),
+('MERCHANT','10042',UNHEX('d723e14ea78be9c50505566394f73abf45acc7ac0ffecf1ade038d547693ca60c1d46d6a72155b7091cc722ba898'),UNHEX('e4bea7a90bd9deedb5da24d2e893af6c34819125563fa813505562c1ea7161de')),
+('MERCHANT','10043',UNHEX('b45b15fd459848318ee3c3dd34aad461013eb716cf48632f688ca00445fa508ca7c3a5f13dccf5de10e43fe995fd'),UNHEX('df0fc8bf83f5cdb08dbbede04942f14250d3761202c28b2c259205bfab21fe2d')),
+('MERCHANT','10044',UNHEX('07157cc4bc369dd9a86aeab2d24e1f9a02cdbff9ab914cdf0909107266432732b87353620b18be455fa5cb579158'),UNHEX('c87da0b222715de961123d14b32e79c96e7e37350fcbdd3db4d23d8271dadb70')),
+('MERCHANT','10045',UNHEX('38dc0dd46fe15c7d746fb78df4c6ec938fe1fa403882ac7da4de8d515e1bce6a6faa4230a8d83242aeaa59bffd84'),UNHEX('34480b58b3183d0cf90ca52a231b982065ef602a2f210918d4d27e2c884aa87a')),
+('MERCHANT','10046',UNHEX('077906b6001de0ea53871f29559265d79646e8c74265376e30855f52cf920dc1e902722f2b1189b530f50a523877'),UNHEX('a0869753aca0b927e15f7698a69aa71acbceaeb9b9a694bb18aa46ad3abcc2b8')),
+('MERCHANT','10047',UNHEX('9475ea77986b2c4009c0117eb2a565404794918f0d9e80c3a1438262b34468a04711dae0d95d0f59756f6c0e0e7b'),UNHEX('0263bf41fe93d46bb8d060365f13ccda3ae87721e60806fe931aef80f60cadf0')),
+('MERCHANT','10048',UNHEX('d8c9b322627112f0b5cc8000261b65c1303cf9be195eb897fd8242c218050f0ebe0008696ffffce1bcf5c05f122e'),UNHEX('f73c8fdf6d2076715629124f579730f65476f96e65b1e97fa73aa145ed017728')),
+('MERCHANT','10049',UNHEX('e47562d69e45c9e9290cab7243b19ddd51c61c7eb4d67b784e169cf41b6d01577535ca585786fb0bc78afab0f652'),UNHEX('5d54bf123b52b365001795e50d922130212d782721f7b0936ab70fa09b67994a')),
+('MERCHANT','10050',UNHEX('39da856dc6466f418afc189add57cf071789c9ef46cae2feaa78317502fbc262c6bd2344ad3841bc0b9348b00066'),UNHEX('3e47744d182e8846043abd4f33057b3fbb65b3cb390873c6d1cf66231e15c0ea')),
+('MERCHANT','10051',UNHEX('be423ab881753c897bf7f8f714791362fd51a58aa902c69889bdc54564af197436c2de198948a4b015ee3d688324'),UNHEX('f27379d23f0c4b4acffd1c469f5f253dfec1d2bd8b08fb221b512737c1f04e4a')),
+('MERCHANT','10052',UNHEX('9e369f2f29c0d887b9eb9ceb2976f119bae1790c100fbdfbc8be5180844df99bbac81a63369eaf5e5a5c38f96e38'),UNHEX('76c5dfce285e37a5bfaf0df761e1f2acfaa376cae298beee81e8152148195adb')),
+('MERCHANT','10053',UNHEX('cd50ac540ac1c69e27e70f8c4bddbb12fa59bb55660a13974ef7d084f2b4c13a75d2e2c9c6302cace98eba521ebe'),UNHEX('bffc8d6d43927d0f69572f45b8fbcdcdd96526e2e89fe154ff3d035524305e3f')),
+('MERCHANT','10054',UNHEX('d48457e90a95389f10352ea763ae11fc33ac3eee4a592ecaccabd5342c2cd41413fb0987207a73a28dcd83a46ff6'),UNHEX('0c1e9b1c2683b6d0ebf05a28d137a9ec843216671aa202c3c25fc6e58351aa76'));
+
+-- 재실행 시 기존 계좌 잔액을 갱신하지 않고 없는 합성 계좌만 추가합니다.
+INSERT INTO bank_core_db.core_account
+ (owner_type,owner_ref,account_number,account_number_hmac,balance,held_balance,status,updated_at,holder_name)
+SELECT s.owner_type,s.owner_ref,s.account_number,s.account_number_hmac,0,0,'ACTIVE','2024-01-01 00:00:00',
+ CASE WHEN s.owner_type='FUND' THEN CONCAT('모의 재원 ',p.platform_name)
+      WHEN s.owner_type='PLATFORM' THEN p.platform_name ELSE m.merchant_name END
+FROM added_mock_account s
+LEFT JOIN platform p ON s.owner_type IN ('FUND','PLATFORM') AND s.owner_ref=CAST(p.platform_id AS CHAR)
+LEFT JOIN merchant m ON s.owner_type='MERCHANT' AND s.owner_ref=CAST(m.merchant_id AS CHAR)
+WHERE NOT EXISTS (SELECT 1 FROM bank_core_db.core_account a
+                  WHERE a.owner_type=s.owner_type AND a.owner_ref=s.owner_ref);
+
+INSERT INTO settlement_account
+ (owner_type,bank_code,bank_name,account_number,account_holder,is_verified,status,created_at,
+  platform_id,merchant_id,core_account_id)
+SELECT a.owner_type,'MOCK_BANK','우리은행(모의)',a.account_number,a.holder_name,1,'ACTIVE','2024-01-01 00:00:00',
+ CASE WHEN a.owner_type='PLATFORM' THEN CAST(a.owner_ref AS UNSIGNED) END,
+ CASE WHEN a.owner_type='MERCHANT' THEN CAST(a.owner_ref AS UNSIGNED) END,a.account_id
+FROM bank_core_db.core_account a
+JOIN added_mock_account s ON s.owner_type=a.owner_type AND s.owner_ref=a.owner_ref
+WHERE a.owner_type IN ('PLATFORM','MERCHANT')
+ AND NOT EXISTS (SELECT 1 FROM settlement_account sa WHERE sa.core_account_id=a.account_id);
+
+UPDATE platform p JOIN added_platform_policy n ON n.platform_id=p.platform_id
+JOIN settlement_account a ON a.platform_id=p.platform_id AND a.owner_type='PLATFORM'
+SET p.settlement_account_id=a.account_id WHERE p.settlement_account_id IS NULL;
+UPDATE merchant m JOIN added_platform_policy n ON n.platform_id=m.platform_id
+JOIN settlement_account a ON a.merchant_id=m.merchant_id AND a.owner_type='MERCHANT'
+SET m.settlement_account_id=a.account_id WHERE m.settlement_account_id IS NULL;
+UPDATE bank_interface_db.interface_platform i JOIN added_platform_policy n ON n.platform_id=i.platform_id
+JOIN bank_core_db.core_account a ON a.owner_type='FUND' AND a.owner_ref=CAST(i.platform_id AS CHAR)
+SET i.fund_account_id=a.account_id WHERE i.fund_account_id IS NULL;
+
+-- 기존 동일 업종 승인 정책의 결제/완료 기준과 수수료를 재사용하고 수취인만 새 플랫폼으로 연결합니다.
+INSERT INTO platform_template
+ (platform_id,industry_template_id,version,status,override_fields,final_fields,hold_policy,
+  approved_by,approved_at,rejection_reason,created_at)
+SELECT n.platform_id,t.industry_template_id,CONCAT('PLT-',n.platform_id,'-V1'),'APPROVED',
+ t.override_fields,
+ JSON_SET(t.final_fields,'$.recipients.platform_id',n.platform_id,'$.recipients.merchant_ids',
+          (SELECT JSON_ARRAYAGG(m.merchant_id) FROM merchant m WHERE m.platform_id=n.platform_id)),
+ t.hold_policy,t.approved_by,t.approved_at,NULL,t.created_at
+FROM added_platform_policy n
+JOIN platform_template t ON t.platform_id=n.source_platform_id
+ AND t.version=CONCAT('PLT-',n.source_platform_id,'-V1') AND t.status='APPROVED'
+WHERE NOT EXISTS (SELECT 1 FROM platform_template existing
+ WHERE existing.platform_id=n.platform_id AND existing.version=CONCAT('PLT-',n.platform_id,'-V1'));
+
+INSERT INTO platform_merchant_contract
+ (platform_id,platform_template_id,contract_version,fee_bps,recipients,confirm_rule,settlement_cycle,
+  refund_policy,hold_policy,custom_fields,reviewed_by,reviewed_at,created_at,merchant_id,status)
+SELECT m.platform_id,t.platform_template_id,CONCAT('MOCK-M-',m.merchant_id,'-V1'),
+ CAST(ROUND(JSON_UNQUOTE(JSON_EXTRACT(t.final_fields,'$.fee_policy.rate'))*100) AS UNSIGNED),
+ JSON_SET(JSON_EXTRACT(t.final_fields,'$.recipients'),'$.merchant_ids',JSON_ARRAY(m.merchant_id)),
+ JSON_EXTRACT(t.final_fields,'$.confirm_rule'),JSON_EXTRACT(t.final_fields,'$.settlement_cycle'),
+ JSON_EXTRACT(t.final_fields,'$.refund_policy'),t.hold_policy,JSON_EXTRACT(t.final_fields,'$.custom_fields'),
+ 1,'2026-01-04 00:00:00','2026-01-03 00:00:00',m.merchant_id,'APPROVED'
+FROM merchant m JOIN added_platform_policy n ON n.platform_id=m.platform_id
+JOIN platform_template t ON t.platform_id=m.platform_id
+ AND t.version=CONCAT('PLT-',m.platform_id,'-V1') AND t.status='APPROVED'
+WHERE NOT EXISTS (SELECT 1 FROM platform_merchant_contract c
+ WHERE c.platform_id=m.platform_id AND c.merchant_id=m.merchant_id
+ AND (c.status='APPROVED' OR c.contract_version=CONCAT('MOCK-M-',m.merchant_id,'-V1')));
+
+-- 계좌·정책·계약 연결을 구성한 뒤 추가된 플랫폼과 입점사만 활성화합니다.
+UPDATE merchant m JOIN added_platform_policy n ON n.platform_id=m.platform_id
+JOIN settlement_account a ON a.account_id=m.settlement_account_id AND a.is_verified=1 AND a.status='ACTIVE'
+JOIN platform_merchant_contract c ON c.platform_id=m.platform_id AND c.merchant_id=m.merchant_id AND c.status='APPROVED'
+SET m.status='ACTIVE';
+UPDATE platform p JOIN added_platform_policy n ON n.platform_id=p.platform_id
+JOIN settlement_account a ON a.account_id=p.settlement_account_id AND a.is_verified=1 AND a.status='ACTIVE'
+JOIN platform_template t ON t.platform_id=p.platform_id AND t.version=CONCAT('PLT-',p.platform_id,'-V1') AND t.status='APPROVED'
+JOIN bank_interface_db.interface_platform i ON i.platform_id=p.platform_id AND i.fund_account_id IS NOT NULL
+SET p.status='ACTIVE';
+UPDATE bank_interface_db.interface_platform i JOIN added_platform_policy n ON n.platform_id=i.platform_id
+JOIN platform p ON p.platform_id=i.platform_id AND p.status='ACTIVE'
+SET i.status='ACTIVE';
+COMMIT;
+DROP TEMPORARY TABLE added_mock_account;
+DROP TEMPORARY TABLE added_platform_policy;

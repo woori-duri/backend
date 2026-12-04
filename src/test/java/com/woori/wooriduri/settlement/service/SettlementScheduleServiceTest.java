@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 지급 일정의 한국 날짜 경계·영업일·휴일·잘못된 정책과 저장 흐름을 검증합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -65,25 +65,23 @@ class SettlementScheduleServiceTest {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
+     * 날짜: 2026-12-04
      * 기능: 정상 일정만 저장하고 정책 오류는 기록하며 동시 변경된 항목은 건너뛰는지 확인합니다.
      */
     @Test @SuppressWarnings("unchecked") void savesValidScheduleAndRecordsInvalidPolicy() {
         var repository=mock(SettlementScheduleRepository.class);
         var transaction=mock(TransactionTemplate.class);
-        when(transaction.execute(any())).thenAnswer(call->((TransactionCallback<Boolean>)call.getArgument(0)).doInTransaction(null));
+        when(transaction.execute(any())).thenAnswer(call->((TransactionCallback<Object>)call.getArgument(0)).doInTransaction(null));
         var now=LocalDateTime.of(2026,12,3,1,0);
         var service=new SettlementScheduleService(repository,transaction,Clock.fixed(now.toInstant(ZoneOffset.UTC),ZoneOffset.UTC));
         var valid=new SettlementScheduleRepository.Input(1,1L,now,cycle(1,"CALENDAR_DAY","[]"));
         var invalid=new SettlementScheduleRepository.Input(2,1L,now,"{}");
         when(repository.findAfter(0)).thenReturn(List.of(1L,2L,3L));
         when(repository.findAfter(3)).thenReturn(List.of());
-        when(repository.findLocked(1)).thenReturn(Optional.of(valid));
-        when(repository.findLocked(2)).thenReturn(Optional.of(invalid));
-        when(repository.findLocked(3)).thenReturn(Optional.empty());
+        when(repository.findAllLocked(List.of(1L,2L,3L))).thenReturn(List.of(valid,invalid));
         assertEquals(1,service.schedulePending());
-        verify(repository).save(valid,LocalDate.of(2026,12,4),LocalDateTime.of(2026,12,4,1,0),now);
-        verify(repository).fail(2,"SETTLEMENT_CYCLE_INVALID",now);
-        verify(repository,never()).fail(eq(3L),anyString(),any());
+        verify(repository).saveAll(List.of(new SettlementScheduleRepository.Update(valid,LocalDate.of(2026,12,4),LocalDateTime.of(2026,12,4,1,0),now)));
+        verify(repository).failAll(List.of(new SettlementScheduleRepository.Failure(2,"SETTLEMENT_CYCLE_INVALID",now)));
+        verify(transaction,times(1)).execute(any());
     }
 }
