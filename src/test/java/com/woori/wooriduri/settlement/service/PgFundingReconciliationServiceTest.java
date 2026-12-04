@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-04
- * 기능: 실제 은행 DB에서 PG 대사의 정상 연결·중복 방지·누락·불일치·롤백을 검증합니다.
+ * 기능: 실제 은행 DB에서 정상·취소 혼합 배치의 재원 보존·중복 배분 방지·불일치·롤백을 검증합니다.
  */
 package com.woori.wooriduri.settlement.service;
 
@@ -49,7 +49,7 @@ class PgFundingReconciliationServiceTest {
      */
     @BeforeEach
     void prepare() {
-        long original=bank.queryForObject("SELECT MIN(batch_record_id) FROM bank_interface_db.interface_pg_batch",Long.class);
+        long original=bank.queryForObject("SELECT MIN(batch_record_id) FROM bank_interface_db.interface_pg_batch WHERE declared_count>=2",Long.class);
         String key="FR-"+java.util.UUID.randomUUID();
         bank.update("""
             INSERT INTO bank_interface_db.interface_message
@@ -185,6 +185,95 @@ class PgFundingReconciliationServiceTest {
         assertEquals(0,allocations());
         assertEquals("PENDING",coreStatus());
         assertEquals(0,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.pg_deposit_reconciliations WHERE batch_record_id=?",Integer.class,batch));
+    }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 취소 결제와 정상 결제의 재원을 모두 원래 금액으로 연결하고 반복 실행 시 배분을 늘리지 않는지 검증합니다.
+     */
+    @Test
+    void canceledPaymentDoesNotBlockHealthyPaymentsOrLoseReturnFunds() {
+        cancelPayment();
+        assertEquals(new PgFundingReconciliationService.Result(1,0,0),service.reconcilePending());
+        assertEquals("MATCHED",coreStatus());
+        int count=allocations();
+        assertTrue(count>=2);
+        assertEquals(count,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.pg_settlement_reconciliations r JOIN bank_interface_db.interface_pg_batch_item i ON i.batch_item_id=r.batch_item_id WHERE i.batch_record_id=? AND r.status='MATCHED'",Integer.class,batch));
+        assertEquals(1,bank.queryForObject("SELECT COUNT(*) FROM bank_interface_db.interface_pg_payment WHERE deposit_id=? AND payment_status='CANCELED' AND allocated_amount=amount_krw",Integer.class,deposit));
+        var total=bank.queryForObject("SELECT SUM(allocated_amount) FROM bank_interface_db.interface_pg_payment WHERE deposit_id=?",java.math.BigDecimal.class,deposit);
+        var amount=bank.queryForObject("SELECT amount FROM bank_core_db.core_deposit WHERE deposit_id=?",java.math.BigDecimal.class,deposit);
+        assertEquals(0,amount.compareTo(total));
+        assertEquals(new PgFundingReconciliationService.Result(0,0,0),service.reconcilePending());
+        assertEquals(count,allocations());
+        assertEquals(0,total.compareTo(bank.queryForObject("SELECT SUM(allocated_amount) FROM bank_interface_db.interface_pg_payment WHERE deposit_id=?",java.math.BigDecimal.class,deposit)));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 취소 상태여도 실제 입금이 명세보다 부족하면 재원을 연결하지 않는지 검증합니다.
+     */
+    @Test
+    void canceledPaymentDoesNotHideDepositShortfall() {
+        cancelPayment();
+        bank.update("UPDATE bank_core_db.core_deposit SET amount=amount-1 WHERE deposit_id=?",deposit);
+        assertEquals(1,service.reconcilePending().mismatched());
+        assertEquals(0,allocations());
+        assertEquals("MISMATCH",coreStatus());
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 취소 결제도 명세와 결제 금액이 다르면 배치 대사를 통과하지 못하는지 검증합니다.
+     */
+    @Test
+    void canceledPaymentStillRequiresMatchingAmount() {
+        cancelPayment();
+        bank.update("UPDATE bank_interface_db.interface_pg_payment SET amount_krw=amount_krw+1,cancel_amount_krw=cancel_amount_krw+1 WHERE deposit_id IS NULL AND payment_id=(SELECT payment_id FROM bank_interface_db.interface_pg_batch_item WHERE batch_item_id=?)",item);
+        assertEquals(1,service.reconcilePending().mismatched());
+        assertEquals(0,allocations());
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 혼합 배치의 두 번째 재원 배분 실패 시 앞선 배분까지 롤백하고 재실행하면 한 번만 배분되는지 검증합니다.
+     */
+    @Test
+    void mixedBatchRollsBackPartialAllocationAndRecoversOnce() {
+        cancelPayment();
+        var failing=spy(new PgFundingReconciliationRepository(bank));
+        doAnswer(call->(long)call.getArgument(0)==0?java.util.List.of(batch):java.util.List.of()).when(failing).findAfter(anyLong());
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        doAnswer(call->{
+            call.callRealMethod();
+            if(calls.incrementAndGet()==2) throw new IllegalStateException("두 번째 배분 실패");
+            return null;
+        }).when(failing).allocate(any(),anyLong());
+        var nested=new TransactionTemplate(new JdbcTransactionManager(source));
+        nested.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NESTED);
+        assertThrows(IllegalStateException.class,()->nested.execute(tx->{
+            new PgFundingReconciliationService(failing,deposits,source).reconcilePending();return null;
+        }));
+        assertEquals(0,allocations());
+        assertEquals("PENDING",coreStatus());
+        assertEquals(0,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.pg_settlement_reconciliations r JOIN bank_interface_db.interface_pg_batch_item i ON i.batch_item_id=r.batch_item_id WHERE i.batch_record_id=?",Integer.class,batch));
+        assertEquals(1,service.reconcilePending().matched());
+        int count=allocations();
+        assertTrue(count>=2);
+        assertEquals(0,service.reconcilePending().matched());
+        assertEquals(count,allocations());
+    }
+
+    private void cancelPayment() {
+        bank.update("""
+            UPDATE bank_interface_db.interface_pg_payment p
+            JOIN bank_interface_db.interface_pg_batch_item i ON i.payment_id=p.payment_id
+            JOIN bank_interface_db.interface_pg_batch b ON b.batch_record_id=i.batch_record_id AND b.pg_id=p.pg_id
+            SET p.payment_status='CANCELED',p.cancel_amount_krw=p.amount_krw,p.canceled_at=UTC_TIMESTAMP(3)
+            WHERE i.batch_item_id=?
+            """,item);
     }
     private int allocations() { return bank.queryForObject("SELECT COUNT(*) FROM bank_interface_db.interface_pg_payment WHERE deposit_id=?",Integer.class,deposit); }
     private String coreStatus() { return bank.queryForObject("SELECT reconciliation_status FROM bank_core_db.core_deposit WHERE deposit_id=?",String.class,deposit); }
