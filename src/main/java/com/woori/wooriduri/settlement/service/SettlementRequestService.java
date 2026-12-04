@@ -45,7 +45,12 @@ public class SettlementRequestService {
         return createDailyRequests(LocalDate.now(KOREA));
     }
 
-    Result createDailyRequests(LocalDate date) {
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 지정한 한국 날짜의 플랫폼별 일일 정산 요청을 생성합니다.
+     */
+    public Result createDailyRequests(LocalDate date) {
         String reference = "AUTO-" + date.toString().replace("-", "");
         int requests = 0;
         int items = 0;

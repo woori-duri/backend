@@ -106,4 +106,23 @@ class SettlementEligibilityServiceTest {
         verify(transaction,times(1)).execute(any());
         verify(repository).findAfter(2);
     }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 미래 시연 날짜로 자격을 판정해도 검사 기록은 실제 실행 시각으로 저장하는지 검증합니다.
+     */
+    @Test @SuppressWarnings("unchecked") void selectedDateChangesEligibilityButNotRecordedTime() {
+        var repository=mock(SettlementEligibilityRepository.class);
+        var transaction=mock(TransactionTemplate.class);
+        when(transaction.execute(any())).thenAnswer(call -> ((TransactionCallback<Object>)call.getArgument(0)).doInTransaction(null));
+        var service=new SettlementEligibilityService(repository,transaction,
+            Clock.fixed(now.toInstant(ZoneOffset.UTC),ZoneOffset.UTC));
+        var f=normal("PG","PAYMENT_APPROVED","2",now);
+        when(repository.findAfter(0)).thenReturn(List.of(1L));
+        when(repository.findAllLocked(List.of(1L))).thenReturn(List.of(f));
+        assertEquals("WAITING_USAGE",SettlementEligibilityService.decide(f,now).status());
+        assertEquals(1,service.evaluatePending(LocalDateTime.parse("2026-12-05T14:59:59.999")));
+        verify(repository).saveAll(List.of(new SettlementEligibilityRepository.Update(f,"ELIGIBLE",null,now.plusDays(2),now)));
+    }
+
 }

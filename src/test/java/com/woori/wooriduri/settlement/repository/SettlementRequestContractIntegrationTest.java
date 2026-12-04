@@ -343,13 +343,32 @@ class SettlementRequestContractIntegrationTest {
 
     /**
      * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 미래 지급일을 선택 시각과 비교하고 한국 날짜 마지막 밀리초 경계를 검증합니다.
+     */
+    @Test
+    void payoutDueUsesSelectedUtcTimeAndKoreanDate() {
+        long id=approvedPayoutItem();
+        var asOf=java.time.LocalDateTime.parse("2026-12-05T14:59:59.999");
+        bank.update("UPDATE bank_settlement_db.seller_settlement_items SET scheduled_at=?, scheduled_payout_date=? WHERE seller_settlement_item_id=?",
+            asOf,java.time.LocalDate.of(2026,12,5),id);
+        assertTrue(!payoutCheck.findLocked(id,asOf.minusNanos(1_000_000)).orElseThrow().due());
+        assertTrue(payoutCheck.findLocked(id,asOf).orElseThrow().due());
+        bank.update("UPDATE bank_settlement_db.seller_settlement_items SET scheduled_payout_date=? WHERE seller_settlement_item_id=?",
+            java.time.LocalDate.of(2026,12,6),id);
+        assertTrue(!payoutCheck.findLocked(id,asOf).orElseThrow().due());
+        assertTrue(payoutCheck.findLocked(id,asOf.plusNanos(1_000_000)).orElseThrow().due());
+    }
+
+    /**
+     * 담당자: 김다윤
      * 날짜: 2026-12-03
      * 기능: 실제 DB에서 입금 미수신을 읽고 지급 검사 결과를 중복 없이 갱신하며 승인 변경도 재검사합니다.
      */
     @Test
     void upsertsPayoutChecksWithoutChangingFundsOrApproval() {
         long id=approvedPayoutItem();
-        var facts=payoutCheck.findLocked(id).orElseThrow();
+        var facts=payoutCheck.findLocked(id,java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).orElseThrow();
         assertTrue(facts.approved());
         assertTrue(facts.due());
         assertTrue(facts.tradeClear());
@@ -365,7 +384,7 @@ class SettlementRequestContractIntegrationTest {
         assertEquals("APPROVED",item().get("approval_status"));
         bank.update("UPDATE bank_settlement_db.seller_settlement_items SET approval_status='HELD' WHERE seller_settlement_item_id=?",id);
         assertTrue(payoutCheck.findAfter(id-1).contains(id));
-        assertTrue(!payoutCheck.findLocked(id).orElseThrow().approved());
+        assertTrue(!payoutCheck.findLocked(id,java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).orElseThrow().approved());
     }
 
     /**
@@ -378,7 +397,7 @@ class SettlementRequestContractIntegrationTest {
         var fixture=matchedPayoutFixture();
         long id=fixture.id(),source=fixture.source(),merchantCore=fixture.merchantCore(),platformCore=fixture.platformCore(),
             merchantAccount=fixture.merchantAccount(),deposit=fixture.deposit(),batchItem=fixture.batchItem();
-        var facts=payoutCheck.findLocked(id).orElseThrow();
+        var facts=payoutCheck.findLocked(id,java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).orElseThrow();
         assertTrue(facts.recipientValid());
         assertTrue(facts.sourceAccountValid());
         assertTrue(facts.depositMatched());
@@ -390,16 +409,16 @@ class SettlementRequestContractIntegrationTest {
         assertEquals(new java.math.BigDecimal("10000"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,source));
         assertEquals(0,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=?",Integer.class,id));
         bank.update("UPDATE bank_core_db.core_account SET status='FROZEN' WHERE account_id=?",merchantCore);
-        assertTrue(!payoutCheck.findLocked(id).orElseThrow().recipientValid());
+        assertTrue(!payoutCheck.findLocked(id,java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).orElseThrow().recipientValid());
         bank.update("UPDATE bank_settlement_db.pg_settlement_reconciliations SET status='MISMATCHED' WHERE batch_item_id=?",batchItem);
-        assertTrue(payoutCheck.findLocked(id).orElseThrow().reconciliationMismatch());
+        assertTrue(payoutCheck.findLocked(id,java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).orElseThrow().reconciliationMismatch());
         insert("""
             INSERT INTO bank_settlement_db.settlement_payout_instruction
             (seller_settlement_item_id,deposit_id,settlement_account_id,from_account_id,to_account_id,
              recipient_type,amount,scheduled_at,status,created_at)
             VALUES (?,?,?,?,?,'MERCHANT',9700,UTC_TIMESTAMP(3),'SCHEDULED',UTC_TIMESTAMP(3))
             """,id,deposit,merchantAccount,source,merchantCore);
-        assertTrue(payoutCheck.findLocked(id).orElseThrow().duplicate());
+        assertTrue(payoutCheck.findLocked(id,java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).orElseThrow().duplicate());
     }
 
     private record MatchedPayoutFixture(long id,long source,long merchantCore,long platformCore,
@@ -469,7 +488,7 @@ class SettlementRequestContractIntegrationTest {
     void dispatchesBothRecipientsThroughCoreAndDoesNotPayTwice() {
         var fixture=matchedPayoutFixture();
         long id=fixture.id();
-        var facts=payoutCheck.findLocked(id).orElseThrow();
+        var facts=payoutCheck.findLocked(id,java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).orElseThrow();
         payoutCheck.save(facts,"PAYABLE","SUFFICIENT","VALID","CLEAR","CLEAR",facts.allocated(),"[]","{}",java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
         var instructions=org.mockito.Mockito.spy(new SettlementPayoutInstructionRepository(bank));
         // 이 테스트가 만든 항목과 지시만 전달한다. 기존 DB의 실제 지급 지시는 호출하지 않는다.
@@ -696,9 +715,9 @@ class SettlementRequestContractIntegrationTest {
     })
     void blocksChangedEvidenceImmediatelyBeforeTransfer(String change,String phase) {
         var fixture=matchedPayoutFixture();
-        var facts=payoutCheck.findLocked(fixture.id()).orElseThrow();
+        var facts=payoutCheck.findLocked(fixture.id(),java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).orElseThrow();
         payoutCheck.save(facts,"PAYABLE","SUFFICIENT","VALID","CLEAR","CLEAR",facts.allocated(),"[]","{}",java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
-        assertEquals(2,new SettlementPayoutInstructionRepository(bank).insertInstructions(fixture.id()));
+        assertEquals(2,new SettlementPayoutInstructionRepository(bank).insertInstructions(fixture.id(),java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)));
         long payout=bank.queryForObject("SELECT MIN(payout_id) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=?",Long.class,fixture.id());
         if ("RESERVED".equals(phase)) {
             new com.woori.wooriduri.corebank.service.CorePayoutReservationService(

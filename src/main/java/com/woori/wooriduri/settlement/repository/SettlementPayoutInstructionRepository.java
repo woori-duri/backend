@@ -5,6 +5,7 @@
  */
 package com.woori.wooriduri.settlement.repository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -66,9 +67,9 @@ public class SettlementPayoutInstructionRepository {
     /**
      * 담당자: 김다윤
      * 날짜: 2026-12-04
-     * 기능: 최신 검증을 통과한 항목의 양수 지급액만 지시로 저장하고 항목·수취인 유일키로 중복을 차단합니다.
+     * 기능: 선택 기준 시각까지 지급 가능한 항목의 지시를 생성하고 생성 시각은 실제 시각으로 저장합니다.
      */
-    public int insertInstructions(long itemId) {
+    public int insertInstructions(long itemId, LocalDateTime asOf) {
         return bank.update("""
             INSERT INTO bank_settlement_db.settlement_payout_instruction
              (seller_settlement_item_id,deposit_id,settlement_account_id,from_account_id,to_account_id,
@@ -89,10 +90,10 @@ public class SettlementPayoutInstructionRepository {
             JOIN bank_settlement_db.payout_checks pc ON pc.seller_settlement_item_id=i.seller_settlement_item_id
             WHERE i.seller_settlement_item_id=? AND i.approval_status='APPROVED'
               AND i.eligibility_status='ELIGIBLE' AND i.calculation_status='CALCULATED'
-              AND pc.payout_status='PAYABLE' AND i.scheduled_at<=UTC_TIMESTAMP(3)
+              AND pc.payout_status='PAYABLE' AND i.scheduled_at<=?
               AND CASE recipient.kind WHEN 'MERCHANT' THEN i.seller_settlement_amount ELSE i.platform_payout_amount END>0
               AND sa.is_verified=1 AND sa.status='ACTIVE'
-            """,itemId);
+            """,itemId,asOf);
     }
 
     public List<Long> findPendingAfter(long after) {

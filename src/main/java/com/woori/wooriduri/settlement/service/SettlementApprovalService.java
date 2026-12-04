@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-04
- * 기능: 거래 자격과 계산 금액·지급 일정을 재검증한 후 정산을 자동 승인합니다.
+ * 기능: 거래 자격과 계산 금액·지급 일정을 재검증한 후 정산을 자동 승인합니다. 선택 기준 시각으로 판정합니다.
  */
 package com.woori.wooriduri.settlement.service;
 
@@ -74,6 +74,15 @@ public class SettlementApprovalService {
      * 기능: 최대 백 건을 한 트랜잭션에서 잠금 재검증하고 결과를 묶음 저장하며 실패한 묶음은 롤백합니다.
      */
     public Result approvePending() {
+        return approvePending(LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 전달받은 UTC 기준 시각으로 정산·지급 조건을 판단하고 처리 기록은 실제 시각으로 저장합니다.
+     */
+    public Result approvePending(LocalDateTime asOf) {
         long after=0;
         int approved=0,held=0;
         while (true) {
@@ -87,7 +96,7 @@ public class SettlementApprovalService {
                 var protectedIds=ids.stream().filter(facts::containsKey).toList();
                 for (var input : repository.findAllLocked(protectedIds)) {
                     var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
-                    var decision=SettlementEligibilityService.decide(facts.get(input.id()),now);
+                    var decision=SettlementEligibilityService.decide(facts.get(input.id()),asOf);
                     String reason="ELIGIBLE".equals(decision.status())
                         ? validate(input,decision.qualifiedAt()) : decision.reason();
                     if (reason!=null) holds.add(new SettlementApprovalRepository.Hold(input.id(),reason,now));

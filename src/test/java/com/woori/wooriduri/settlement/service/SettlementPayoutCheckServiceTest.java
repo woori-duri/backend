@@ -92,8 +92,9 @@ class SettlementPayoutCheckServiceTest {
         var facts=new Fixture().facts();
         when(repository.findAfter(0)).thenReturn(List.of(1L,2L));
         when(repository.findAfter(2)).thenReturn(List.of());
-        when(repository.findAllLocked(List.of(1L,2L))).thenReturn(List.of(facts));
-        assertEquals(new SettlementPayoutCheckService.Result(1,0,0,0),service.checkPending());
+        var asOf=LocalDateTime.parse("2026-12-05T14:59:59.999");
+        when(repository.findAllLocked(List.of(1L,2L),asOf)).thenReturn(List.of(facts));
+        assertEquals(new SettlementPayoutCheckService.Result(1,0,0,0),service.checkPending(asOf));
         var captor=org.mockito.ArgumentCaptor.forClass(List.class);
         verify(repository).saveAll(captor.capture());
         var row=(SettlementPayoutCheckRepository.Update)captor.getValue().getFirst();

@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-04
- * 기능: 연결된 계약의 시작 이벤트와 경과 일수로 정산 자격을 판정합니다.
+ * 기능: 연결된 계약의 시작 이벤트와 경과 일수로 정산 자격을 판정합니다. 선택 기준 시각으로 판정합니다.
  */
 package com.woori.wooriduri.settlement.service;
 
@@ -39,6 +39,15 @@ public class SettlementEligibilityService {
      * 기능: 최대 백 건을 한 트랜잭션에서 잠금 재검증하고 결과를 묶음 저장하며 실패한 묶음은 롤백합니다.
      */
     public int evaluatePending() {
+        return evaluatePending(LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 전달받은 UTC 기준 시각으로 정산·지급 조건을 판단하고 처리 기록은 실제 시각으로 저장합니다.
+     */
+    public int evaluatePending(LocalDateTime asOf) {
         long after=0;
         int updated=0;
         while (true) {
@@ -48,7 +57,7 @@ public class SettlementEligibilityService {
                 var rows=new java.util.ArrayList<SettlementEligibilityRepository.Update>();
                 for (var facts : repository.findAllLocked(ids)) {
                     var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
-                    var decision=decide(facts,now);
+                    var decision=decide(facts,asOf);
                     rows.add(new SettlementEligibilityRepository.Update(facts,decision.status(),decision.reason(),decision.qualifiedAt(),now));
                 }
                 repository.saveAll(rows);
