@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-03
- * 기능: PG 합산 정산명세의 원문과 합계를 검증하고 결제별 상세를 묶음으로 저장합니다.
+ * 날짜: 2026-12-04
+ * 기능: 아직 처리하지 않은 PG 합산 정산명세만 읽어 원문과 합계를 검증하고 결제별 상세를 묶음으로 저장합니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -61,18 +61,22 @@ public class PgBatchImportService {
         int rejected = 0;
         int skipped = 0;
         while (true) {
+            // 명세 본문은 크므로 번호만 먼저 읽는다.
             var rows = pg.query("""
-                SELECT o.outbox_id, o.message_id, o.payload, m.pg_id, m.pg_merchant_id,
-                       m.platform_code, m.bank_fund_account_ref
+                SELECT o.outbox_id, o.message_id, m.pg_id
                 FROM pg_db.pg_outbox o JOIN pg_db.pg_merchant m ON m.merchant_key = o.merchant_key
                 WHERE o.outbox_id > ? AND o.message_type = 'PG_DEPOSIT'
                   AND (? IS NULL OR o.message_id LIKE ?)
                 ORDER BY o.outbox_id LIMIT ?
-                """, (row, index) -> new Source(row.getLong("outbox_id"), row.getString("message_id"),
-                    row.getString("payload"), row.getString("pg_id"), row.getString("pg_merchant_id"),
-                    row.getString("platform_code"), row.getString("bank_fund_account_ref")), after, pattern, pattern, PAGE_SIZE);
-            for (Source source : rows) {
-                after = source.id();
+                """, (row, index) -> new Header(row.getLong(1), row.getString(2), row.getString(3)),
+                after, pattern, pattern, PAGE_SIZE);
+            if (rows.isEmpty()) {
+                return new ImportResult(applied, rejected, skipped);
+            }
+            after = rows.getLast().id();
+            var unread = unprocessed(rows);
+            skipped += rows.size() - unread.size();
+            for (Source source : read(unread)) {
                 switch (transaction.execute(status -> save(source))) {
                     case APPLIED -> applied++;
                     case REJECTED -> rejected++;
@@ -83,6 +87,41 @@ public class PgBatchImportService {
                 return new ImportResult(applied, rejected, skipped);
             }
         }
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-04
+     * 기능: 은행이 이미 반영하거나 거절한 명세 번호를 빼고 처리할 명세만 남깁니다.
+     */
+    private List<Header> unprocessed(List<Header> rows) {
+        var pgIds = rows.stream().map(Header::pgId).distinct().toList();
+        List<Object> values = new ArrayList<>(pgIds);
+        rows.forEach(row -> values.add(row.messageId()));
+        var processed = new HashSet<>(bank.query("""
+            SELECT peer_id, external_id FROM bank_interface_db.interface_message
+            WHERE direction = 'IN' AND peer_type = 'PG' AND peer_id IN (%s)
+              AND message_type = 'PG_DEPOSIT' AND external_id IN (%s) AND status <> 'RECEIVED'
+            """.formatted(placeholders(pgIds.size()), placeholders(rows.size())),
+            (row, index) -> List.of(row.getString(1), row.getString(2)), values.toArray()));
+        return rows.stream().filter(row -> !processed.contains(List.of(row.pgId(), row.messageId()))).toList();
+    }
+
+    private List<Source> read(List<Header> rows) {
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        return pg.query("""
+            SELECT o.message_id, o.payload, m.pg_id, m.pg_merchant_id, m.platform_code, m.bank_fund_account_ref
+            FROM pg_db.pg_outbox o JOIN pg_db.pg_merchant m ON m.merchant_key = o.merchant_key
+            WHERE o.outbox_id IN (%s) ORDER BY o.outbox_id
+            """.formatted(placeholders(rows.size())), (row, index) -> new Source(row.getString(1), row.getString(2),
+                row.getString(3), row.getString(4), row.getString(5), row.getString(6)),
+            rows.stream().map(Header::id).toArray());
+    }
+
+    private static String placeholders(int count) {
+        return String.join(", ", Collections.nCopies(count, "?"));
     }
 
     private Outcome save(Source source) {
@@ -241,7 +280,9 @@ public class PgBatchImportService {
 
     private enum Outcome { APPLIED, REJECTED, SKIPPED }
 
-    private record Source(long id, String messageId, String payload, String pgId, String mid,
+    private record Header(long id, String messageId, String pgId) {}
+
+    private record Source(String messageId, String payload, String pgId, String mid,
                           String platform, String account) {}
 
     public record ImportResult(int applied, int rejected, int skipped) {}

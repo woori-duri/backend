@@ -28,6 +28,6 @@ public class PgRemittanceImportRunner implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         var result = service.collect();
-        log.info("PG 모의 송금 수집 완료. 접수(재수집 포함) {}, 처리 불가 {}", result.accepted(), result.rejected());
+        log.info("PG 모의 송금 수집 완료. 신규 접수 {}, 처리 불가 {}", result.accepted(), result.rejected());
     }
 }

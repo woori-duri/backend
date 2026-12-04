@@ -1,10 +1,14 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: PG 모의 송금 완료 기록을 검증해 계정계 입금 처리에 전달합니다.
+ * 날짜: 2026-12-04
+ * 기능: 아직 입금하지 않은 PG 모의 송금 완료 기록만 검증해 계정계 입금 처리에 전달합니다.
  */
 package com.woori.wooriduri.external.service;
 
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.stream.IntStream;
 import javax.sql.DataSource;
 
 import com.woori.wooriduri.corebank.dto.CoreDepositCreateRequest;
@@ -66,9 +70,12 @@ public class PgRemittanceImportService {
                 ORDER BY o.outbox_id LIMIT ?
                 """, (rs, index) -> new Source(rs.getLong(1), rs.getString(2), rs.getString(3),
                     rs.getString(4), rs.getString(5), rs.getString(6)), after, pattern, pattern, PAGE_SIZE);
+            if (rows.isEmpty()) {
+                return new ImportResult(accepted, rejected);
+            }
+            after = rows.getLast().id();
             // 원천 행마다 은행 트랜잭션을 열어 한 건의 검증 실패가 다른 건에 영향을 주지 않게 한다.
-            for (Source source : rows) {
-                after = source.id();
+            for (Source source : notDeposited(rows)) {
                 try {
                     transaction.executeWithoutResult(status -> post(source));
                     accepted++;
@@ -84,6 +91,20 @@ public class PgRemittanceImportService {
                 return new ImportResult(accepted, rejected);
             }
         }
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-04
+     * 기능: 계정계에 이미 입금된 은행 거래번호를 빼고 처음 온 송금과 이전에 실패한 송금만 남깁니다.
+     */
+    private List<Source> notDeposited(List<Source> rows) {
+        var references = rows.stream().map(row -> json.readTree(row.payload()).path("bank_transaction_ref").asText()).toList();
+        var deposited = new HashSet<>(bank.queryForList("""
+            SELECT bank_transaction_ref FROM bank_core_db.core_deposit
+            WHERE deposit_status = 'SUCCEEDED' AND bank_transaction_ref IN (%s)
+            """.formatted(String.join(", ", Collections.nCopies(rows.size(), "?"))), String.class, references.toArray()));
+        return IntStream.range(0, rows.size()).filter(i -> !deposited.contains(references.get(i))).mapToObj(rows::get).toList();
     }
 
     private void post(Source source) {
