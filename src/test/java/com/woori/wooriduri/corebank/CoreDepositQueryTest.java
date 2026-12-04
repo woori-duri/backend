@@ -304,11 +304,11 @@ class CoreDepositQueryTest {
      */
     private void addPayoutHistory(long messageId, String source, long paymentId) {
         // 실제 외래키를 따라 주문, 거래 대사, 정산 항목, 지급 지시 순으로 연결한다.
-        jdbc.update("INSERT INTO bank_settlement_db.industry (industry_code, industry_name) VALUES (?, '테스트 업종')", UUID.randomUUID().toString().replace("-", ""));
+        long industryId = 1L;
         jdbc.update("""
             INSERT INTO bank_settlement_db.platform (platform_code, platform_name, industry_id, status, created_at)
             VALUES (?, '테스트 플랫폼', ?, 'DRAFT', UTC_TIMESTAMP(3))
-            """, source, insertedId());
+            """, source, industryId);
         long platformId = insertedId();
         jdbc.update("""
             INSERT INTO bank_settlement_db.settlement_account
