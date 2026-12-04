@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 자격 확정일과 계약의 달력일·영업일 및 휴일 설정으로 지급 일정을 산정합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -90,33 +90,35 @@ public class SettlementScheduleService {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
-     * 기능: 미승인 계산 완료 항목을 순차 잠금하여 지급 일정 또는 조건 오류를 저장합니다.
+     * 날짜: 2026-12-04
+     * 기능: 최대 백 건을 한 트랜잭션에서 잠금 재검증하고 결과를 묶음 저장하며 실패한 묶음은 롤백합니다.
      */
     public int schedulePending() {
-        long after = 0;
-        int scheduled = 0;
+        long after=0;
+        int scheduled=0;
         while (true) {
-            var ids = repository.findAfter(after);
+            var ids=repository.findAfter(after);
             if (ids.isEmpty()) return scheduled;
-            for (long id : ids) {
-                Boolean saved = transaction.execute(tx -> {
-                    var input = repository.findLocked(id);
-                    if (input.isEmpty()) return false;
-                    var now = LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
+            Integer count=transaction.execute(tx -> {
+                var rows=new java.util.ArrayList<SettlementScheduleRepository.Update>();
+                var failures=new java.util.ArrayList<SettlementScheduleRepository.Failure>();
+                for (var input : repository.findAllLocked(ids)) {
+                    var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
                     Schedule schedule;
                     try {
-                        schedule = calculate(input.get().qualifiedAt(),input.get().cycle());
+                        schedule=calculate(input.qualifiedAt(),input.cycle());
                     } catch (IllegalArgumentException e) {
-                        repository.fail(id,e.getMessage(),now);
-                        return false;
+                        failures.add(new SettlementScheduleRepository.Failure(input.id(),e.getMessage(),now));
+                        continue;
                     }
-                    repository.save(input.get(),schedule.date(),schedule.utcTime(),now);
-                    return true;
-                });
-                if (Boolean.TRUE.equals(saved)) scheduled++;
-            }
-            after = ids.getLast();
+                    rows.add(new SettlementScheduleRepository.Update(input,schedule.date(),schedule.utcTime(),now));
+                }
+                repository.failAll(failures);
+                repository.saveAll(rows);
+                return rows.size();
+            });
+            if (count!=null) scheduled+=count;
+            after=ids.getLast();
         }
     }
 }

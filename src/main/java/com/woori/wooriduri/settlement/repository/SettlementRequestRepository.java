@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
- * 기능: 결제·완료 거래를 계약별 자격 심사 대상으로 생성하고 반려된 취소·환불은 허용합니다.
+ * 날짜: 2026-12-04
+ * 기능: 정산 대상을 생성하고 계약 미확인 보류 건에 단일 승인 계약을 안전하게 재연결합니다.
  */
 package com.woori.wooriduri.settlement.repository;
 
@@ -132,4 +132,78 @@ public class SettlementRequestRepository {
                    UTC_TIMESTAMP(3), ?, 0
             """ + CANDIDATES + " AND pl.platform_id = ?", requestId, platformId);
     }
+    private static final String RECOVERABLE = CANDIDATES.replace(
+        "item.seller_settlement_item_id IS NULL", """
+        item.contract_id IS NULL AND item.approval_status='PENDING'
+          AND item.eligibility_status='HELD' AND item.calculation_status='BLOCKED'
+          AND SUBSTRING_INDEX(item.eligibility_reason,':',1) IN
+            ('APPROVED_CONTRACT_NOT_FOUND','APPROVED_CONTRACT_AMBIGUOUS','MERCHANT_NOT_REGISTERED')
+          AND item.settlement_base_amount IS NULL AND item.scheduled_at IS NULL
+          AND merchant.status='ACTIVE'
+          AND (item.merchant_id IS NULL OR item.merchant_id=merchant.merchant_id)
+          AND EXISTS (SELECT 1 FROM bank_settlement_db.settlement_request r
+                      WHERE r.request_id=item.request_id AND r.platform_id=pl.platform_id)
+          AND o.source_revision=CAST(JSON_UNQUOTE(JSON_EXTRACT(item.input_snapshot,'$.order_revision')) AS UNSIGNED)
+          AND pay.source_revision=CAST(JSON_UNQUOTE(JSON_EXTRACT(item.input_snapshot,'$.payment_revision')) AS UNSIGNED)
+          AND NOT EXISTS (SELECT 1 FROM bank_settlement_db.settlement_payout_instruction pi
+                          WHERE pi.seller_settlement_item_id=item.seller_settlement_item_id)
+        """);
+    public record UnlinkedItem(long id,long merchantId,String reason) {}
+    public record ApprovedContract(long id,String version,boolean valid) {}
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 원천과 기존 스냅샷이 유효한 계약 미연결 보류 건의 플랫폼을 조회합니다.
+     */
+    public List<Long> findRecoveryPlatformIds() {
+        return bank.queryForList("SELECT DISTINCT pl.platform_id "+RECOVERABLE+" ORDER BY pl.platform_id",Long.class);
+    }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 승인·계산·지급 전의 계약 미연결 항목만 백 건씩 잠금 재검증합니다.
+     */
+    public List<UnlinkedItem> lockRecoverable(long platformId,long after) {
+        return bank.query("SELECT item.seller_settlement_item_id,merchant.merchant_id,item.eligibility_reason "+RECOVERABLE+
+            " AND pl.platform_id=? AND item.seller_settlement_item_id>? ORDER BY item.seller_settlement_item_id LIMIT 100 FOR UPDATE",
+            (rs,n)->new UnlinkedItem(rs.getLong(1),rs.getLong(2),rs.getString(3)),platformId,after);
+    }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 승인 계약 전체를 잠가 중복 승인과 심사·템플릿 근거의 유효성을 확인합니다.
+     */
+    public List<ApprovedContract> lockApprovedContracts(long platformId,long merchantId) {
+        return bank.query("""
+            SELECT c.contract_id,c.contract_version,
+              c.reviewed_by IS NOT NULL AND c.reviewed_at IS NOT NULL
+                AND c.reviewed_at<=UTC_TIMESTAMP(3) AND t.status='APPROVED'
+                AND t.platform_id=c.platform_id AS valid
+            FROM bank_settlement_db.platform_merchant_contract c
+            JOIN bank_settlement_db.platform_template t ON t.platform_template_id=c.platform_template_id
+            WHERE c.platform_id=? AND c.merchant_id=? AND c.status='APPROVED'
+            ORDER BY c.contract_id FOR UPDATE
+            """,(rs,n)->new ApprovedContract(rs.getLong(1),rs.getString(2),rs.getBoolean(3)),platformId,merchantId);
+    }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 미연결 보류 항목만 계약 증거·복구 사유와 함께 심사 대기로 전환하며 원천 스냅샷을 보존합니다.
+     */
+    public int reconnect(UnlinkedItem item,ApprovedContract contract) {
+        return bank.update("""
+            UPDATE bank_settlement_db.seller_settlement_items
+            SET contract_id=?,merchant_id=?,eligibility_status='PENDING',eligibility_reason=NULL,
+              calculation_status='PENDING',calculation_reason=NULL,checked_at=UTC_TIMESTAMP(3),
+              input_snapshot=JSON_SET(input_snapshot,'$.contract_id',?,'$.contract_version',?,
+                '$.approved_contract_count',1,'$.contract_recovery',JSON_OBJECT(
+                  'previous_reason',?,'linked_at',UTC_TIMESTAMP(3),'contract_id',?))
+            WHERE seller_settlement_item_id=? AND contract_id IS NULL AND approval_status='PENDING'
+              AND eligibility_status='HELD' AND calculation_status='BLOCKED'
+              AND NOT EXISTS (SELECT 1 FROM bank_settlement_db.settlement_payout_instruction pi
+                              WHERE pi.seller_settlement_item_id=seller_settlement_items.seller_settlement_item_id)
+            """,contract.id(),item.merchantId(),contract.id(),contract.version(),item.reason(),contract.id(),item.id());
+    }
+
 }

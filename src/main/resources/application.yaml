@@ -7,6 +7,12 @@ spring:
     hibernate:
       ddl-auto: none
 
+ai:
+  claude:
+    # 실제 키는 backend/.env 또는 서버 환경변수에만 입력합니다.
+    api-key: ${ANTHROPIC_API_KEY:}
+    model: ${CLAUDE_MODEL:claude-sonnet-5-5}
+
 app:
   datasource:
     bank:

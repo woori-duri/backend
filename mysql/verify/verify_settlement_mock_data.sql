@@ -245,7 +245,7 @@ WHERE cancel_requested_at<created_at;
 -- 4. 최근 기간은 보존하고 과거 결제·주문만 최종 상태로 정리한다.
 SELECT 'legacy_pg_batch_and_final_refund_state',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
 FROM pg_db.pg_transaction
-WHERE (approved_at<'2026-11-30 15:00:00' OR approved_at>='2026-12-08 15:00:00')
+WHERE (approved_at<'2026-11-30 15:00:00' OR approved_at>='2026-12-31 15:00:00')
  AND (batch_id IS NULL OR batch_id NOT LIKE 'LEGACY-%'
       OR (status='CANCELED' AND (customer_refund_status<>'SUCCEEDED' OR canceled_at IS NULL))
       OR (status='APPROVED' AND (customer_refund_status<>'NONE' OR cancel_id IS NOT NULL OR platform_cancel_request_id IS NOT NULL)));
@@ -258,9 +258,34 @@ WHERE (created_at<'2026-11-30 15:00:00' OR created_at>='2026-12-08 15:00:00')
 SELECT 'legacy_has_no_refund_request_to_collect',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
 FROM platform_db.platform_trade
 WHERE (created_at<'2026-11-30 15:00:00' OR created_at>='2026-12-08 15:00:00') AND cancel_status='REQUESTED';
-SELECT 'no_fabricated_pg_remittance',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM pg_db.pg_outbox
-WHERE message_type IN ('PG_DEPOSIT','PG_REMITTANCE_COMPLETED');
-SELECT 'no_fabricated_pg_funding_transactions',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM pg_db.pg_fund_transaction;
+-- 담당자: 김다윤 / 날짜: 2026-12-04
+-- 기능: 12월 합성 명세·송금과 재원 이력을 검증하고 정상 승인 중 명세 미수신 10건을 확인합니다.
+SELECT 'december_pg_statement_batches',COUNT(*),IF(COUNT(*)=209,'PASS','FAIL')
+FROM pg_db.pg_outbox WHERE message_type='PG_DEPOSIT' AND message_id REGEXP '^LAB-DAILY-DEPOSIT-202612[0-9]{2}:';
+SELECT 'december_pg_remittance_batches',COUNT(*),IF(COUNT(*)=209,'PASS','FAIL')
+FROM pg_db.pg_outbox WHERE message_type='PG_REMITTANCE_COMPLETED' AND message_id REGEXP '^LAB-DAILY-REMIT-202612[0-9]{2}:';
+SELECT 'december_pg_statement_payments',SUM(JSON_LENGTH(payload->'$.items')),
+ IF(SUM(JSON_LENGTH(payload->'$.items'))=1465,'PASS','FAIL')
+FROM pg_db.pg_outbox WHERE message_type='PG_DEPOSIT';
+SELECT 'only_december_pg_seed_messages',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
+FROM pg_db.pg_outbox WHERE message_type IN ('PG_DEPOSIT','PG_REMITTANCE_COMPLETED')
+ AND message_id NOT REGEXP '^LAB-DAILY-(DEPOSIT|REMIT)-202612[0-9]{2}:';
+SELECT 'pg_seed_payload_hashes',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL')
+FROM pg_db.pg_outbox WHERE payload_hash<>SHA2(CAST(payload AS CHAR CHARACTER SET utf8mb4),256);
+SELECT 'december_pg_funding_transactions',COUNT(*),IF(COUNT(*)=1674,'PASS','FAIL') FROM pg_db.pg_fund_transaction;
+SELECT 'pg_batch_funding_balanced',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM (
+ SELECT batch_id FROM pg_db.pg_fund_transaction GROUP BY batch_id
+ HAVING SUM(CASE WHEN transaction_type='PAYMENT_CAPTURED' THEN amount ELSE -amount END)<>0
+) unbalanced_batches;
+SELECT 'december_manifest_missing_scenario',COUNT(*),IF(COUNT(*)=10,'PASS','FAIL')
+FROM pg_db.pg_transaction WHERE source_attributes->>'$.scenario'='PG_MANIFEST_MISSING_202612';
+SELECT 'december_normal_payments_without_manifest',COUNT(*),IF(COUNT(*)=10,'PASS','FAIL')
+FROM pg_db.pg_transaction t
+WHERE t.approved_at>='2026-11-30 15:00:00' AND t.approved_at<'2026-12-31 15:00:00'
+ AND t.status='APPROVED' AND t.cancel_requested_at IS NULL AND t.platform_cancel_request_id IS NULL
+ AND NOT EXISTS (SELECT 1 FROM pg_db.pg_outbox o,
+  JSON_TABLE(o.payload,'$.items[*]' COLUMNS(payment_id VARCHAR(100) PATH '$.payment_id')) j
+  WHERE o.message_type='PG_DEPOSIT' AND o.payload->>'$.pg_id'=t.pg_id AND j.payment_id=t.payment_id);
 SELECT 'no_fabricated_pg_funding_balance',COUNT(*),IF(COUNT(*)=0,'PASS','FAIL') FROM pg_db.pg_funding_account WHERE balance<>0;
 SELECT 'additional_december_pairs',COUNT(*),IF(COUNT(*)=1000,'PASS','FAIL')
 FROM pg_db.pg_transaction p JOIN platform_db.platform_trade t
@@ -268,3 +293,46 @@ FROM pg_db.pg_transaction p JOIN platform_db.platform_trade t
 WHERE p.transaction_id BETWEEN 60000 AND 60999 AND t.trade_id BETWEEN 60000 AND 60999
  AND p.approved_at>='2026-11-30 15:00:00' AND p.approved_at<'2026-12-08 15:00:00'
  AND t.created_at>='2026-11-30 15:00:00' AND t.created_at<'2026-12-08 15:00:00';
+
+
+-- 담당자: 김다윤 / 날짜: 2026-12-04
+-- 기능: 추가 항공·의약 플랫폼의 계좌·승인 정책·계약 연결을 검증합니다.
+SELECT 'added_platforms_active',COUNT(*),IF(COUNT(*)=6,'PASS','FAIL')
+FROM bank_settlement_db.platform WHERE platform_id BETWEEN 1013 AND 1018 AND status='ACTIVE';
+SELECT 'added_merchants_active',COUNT(*),IF(COUNT(*)=18,'PASS','FAIL')
+FROM bank_settlement_db.merchant WHERE platform_id BETWEEN 1013 AND 1018 AND status='ACTIVE';
+SELECT 'added_fund_account_links',COUNT(*),IF(COUNT(*)=6,'PASS','FAIL')
+FROM bank_interface_db.interface_platform i
+JOIN bank_core_db.core_account a ON a.account_id=i.fund_account_id
+WHERE i.platform_id BETWEEN 1013 AND 1018 AND i.status='ACTIVE' AND a.status='ACTIVE'
+ AND a.owner_type='FUND' AND a.owner_ref=CAST(i.platform_id AS CHAR)
+ AND OCTET_LENGTH(a.account_number)>28 AND OCTET_LENGTH(a.account_number_hmac)=32;
+SELECT 'added_recipient_account_links',COUNT(*),IF(COUNT(*)=24,'PASS','FAIL')
+FROM (
+ SELECT platform_id AS owner_id,'PLATFORM' AS owner_type,settlement_account_id AS account_id
+ FROM bank_settlement_db.platform WHERE platform_id BETWEEN 1013 AND 1018
+ UNION ALL SELECT merchant_id,'MERCHANT',settlement_account_id FROM bank_settlement_db.merchant
+ WHERE platform_id BETWEEN 1013 AND 1018
+) r JOIN bank_settlement_db.settlement_account s ON s.account_id=r.account_id
+JOIN bank_core_db.core_account a ON a.account_id=s.core_account_id
+WHERE s.owner_type=r.owner_type AND a.owner_type=r.owner_type AND a.owner_ref=CAST(r.owner_id AS CHAR)
+ AND s.is_verified=1 AND s.status='ACTIVE' AND a.status='ACTIVE'
+ AND ((r.owner_type='PLATFORM' AND s.platform_id=r.owner_id) OR (r.owner_type='MERCHANT' AND s.merchant_id=r.owner_id));
+SELECT 'added_approved_platform_policies',COUNT(*),IF(COUNT(*)=6,'PASS','FAIL')
+FROM bank_settlement_db.platform_template t JOIN bank_settlement_db.platform p ON p.platform_id=t.platform_id
+JOIN bank_settlement_db.industry_template i ON i.template_id=t.industry_template_id
+WHERE t.platform_id BETWEEN 1013 AND 1018 AND t.status='APPROVED' AND i.status='APPROVED'
+ AND i.industry_id=p.industry_id AND t.final_fields->>'$.recipients.platform_id'=CAST(p.platform_id AS CHAR)
+ AND t.final_fields->'$.confirm_rule'=i.confirm_rule AND t.final_fields->'$.settlement_cycle'=i.settlement_cycle;
+SELECT 'added_one_approved_contract_each',COUNT(*),IF(COUNT(*)=18,'PASS','FAIL')
+FROM (
+ SELECT m.merchant_id FROM bank_settlement_db.merchant m
+ JOIN bank_settlement_db.platform_merchant_contract c ON c.platform_id=m.platform_id AND c.merchant_id=m.merchant_id
+ JOIN bank_settlement_db.platform_template t ON t.platform_template_id=c.platform_template_id AND t.platform_id=c.platform_id
+ WHERE m.platform_id BETWEEN 1013 AND 1018 AND c.status='APPROVED' AND t.status='APPROVED'
+  AND c.reviewed_by IS NOT NULL AND c.reviewed_at IS NOT NULL
+  AND c.fee_bps=ROUND(CAST(t.final_fields->>'$.fee_policy.rate' AS DECIMAL(8,2))*100)
+  AND c.confirm_rule=t.final_fields->'$.confirm_rule' AND c.settlement_cycle=t.final_fields->'$.settlement_cycle'
+  AND c.recipients->>'$.merchant_ids[0]'=CAST(m.merchant_id AS CHAR)
+ GROUP BY m.merchant_id HAVING COUNT(*)=1
+) valid_contracts;

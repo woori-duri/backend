@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 연결된 계약의 시작 이벤트와 경과 일수로 정산 자격을 판정합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -35,8 +35,8 @@ public class SettlementEligibilityService {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
-     * 기능: 연결 계약이 있는 미승인·미계산 항목을 순회하며 항목별 트랜잭션으로 재판정합니다.
+     * 날짜: 2026-12-04
+     * 기능: 최대 백 건을 한 트랜잭션에서 잠금 재검증하고 결과를 묶음 저장하며 실패한 묶음은 롤백합니다.
      */
     public int evaluatePending() {
         long after=0;
@@ -44,17 +44,17 @@ public class SettlementEligibilityService {
         while (true) {
             var ids=repository.findAfter(after);
             if (ids.isEmpty()) return updated;
-            for (long id : ids) {
-                Boolean saved=transaction.execute(tx -> {
-                    var facts=repository.findLocked(id);
-                    if (facts.isEmpty()) return false;
-                    LocalDateTime now=LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
-                    Decision result=decide(facts.get(),now);
-                    repository.save(facts.get(),result.status(),result.reason(),result.qualifiedAt(),now);
-                    return true;
-                });
-                if (Boolean.TRUE.equals(saved)) updated++;
-            }
+            Integer count=transaction.execute(tx -> {
+                var rows=new java.util.ArrayList<SettlementEligibilityRepository.Update>();
+                for (var facts : repository.findAllLocked(ids)) {
+                    var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
+                    var decision=decide(facts,now);
+                    rows.add(new SettlementEligibilityRepository.Update(facts,decision.status(),decision.reason(),decision.qualifiedAt(),now));
+                }
+                repository.saveAll(rows);
+                return rows.size();
+            });
+            if (count!=null) updated+=count;
             after=ids.getLast();
         }
     }

@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-01
- * 기능: 주문·PG 결제 대사의 정상·대기·불일치 판정을 검증합니다.
+ * 날짜: 2026-12-04
+ * 기능: 주문·PG 결제 판정과 천 건을 넘는 페이지 처리 및 중복 참조 조회 횟수를 검증합니다.
  */
 package com.woori.wooriduri.settlement.service;
 
@@ -61,6 +61,39 @@ class TradeReconciliationServiceTest {
             trade(10L, "PLATFORM", "ORDER", "CANCELED", "APPROVED", "CONFIRMED", 100, 100, 100, 0, 1)).reason());
         assertEquals("CANCELED_AMOUNT_MISMATCH", TradeReconciliationService.decide(
             trade(10L, "PLATFORM", "ORDER", "CANCELED", "CANCELED", "CONFIRMED", 100, 100, 100, 0, 1)).reason());
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 천 건 이후 주문도 누락하지 않고 전체 중복 참조를 한 번만 조회하는지 검증합니다.
+     */
+    @Test
+    void reconcilesBeyondOneThousandOrdersWithOneDuplicateScan() throws Exception {
+        var repository = org.mockito.Mockito.mock(
+            com.woori.wooriduri.settlement.repository.TradeReconciliationRepository.class);
+        var source = org.mockito.Mockito.mock(javax.sql.DataSource.class);
+        var connection = org.mockito.Mockito.mock(java.sql.Connection.class);
+        org.mockito.Mockito.when(source.getConnection()).thenReturn(connection);
+        org.mockito.Mockito.when(connection.getAutoCommit()).thenReturn(true);
+        var duplicates = java.util.Set.of(1L, 1001L);
+        org.mockito.Mockito.when(repository.findDuplicatePaymentOrders()).thenReturn(duplicates);
+        var valid = trade(10L, "PLATFORM", "ORDER", "PAID", "APPROVED", "NONE", 100, 100, 0, 0, 1);
+        var rows = java.util.stream.LongStream.rangeClosed(1, 1001).mapToObj(id -> new Trade(
+            id, valid.paymentRecordId(), valid.platformId(), valid.orderId(), valid.expectedPaymentId(),
+            valid.paymentPlatformId(), valid.paymentOrderId(), valid.orderCurrency(), valid.paymentCurrency(),
+            valid.orderStatus(), valid.paymentStatus(), valid.cancelStatus(), valid.orderAmount(), valid.paymentAmount(),
+            valid.orderCanceledAmount(), valid.paymentCanceledAmount(), id == 1 || id == 1001 ? 2 : 1, "{}"
+        )).toList();
+        org.mockito.Mockito.when(repository.findAfter(0, 1000, duplicates)).thenReturn(rows.subList(0, 1000));
+        org.mockito.Mockito.when(repository.findAfter(1000, 1000, duplicates)).thenReturn(rows.subList(1000, 1001));
+        var result = new TradeReconciliationService(repository, source).reconcile();
+        assertEquals(999, result.matched());
+        assertEquals(2, result.mismatched());
+        org.mockito.Mockito.verify(repository).findDuplicatePaymentOrders();
+        org.mockito.Mockito.verify(repository).findAfter(1000, 1000, duplicates);
+        org.mockito.Mockito.verify(repository, org.mockito.Mockito.times(2))
+            .saveAll(org.mockito.ArgumentMatchers.anyList());
     }
 
     private static Trade trade(Long paymentId, String paymentPlatform, String paymentOrder,

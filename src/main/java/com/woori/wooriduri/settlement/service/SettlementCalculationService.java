@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 정산 자격을 재검증하고 계약 수수료를 원 단위 반올림하여 정산액을 계산합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -65,45 +65,51 @@ public class SettlementCalculationService {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
-     * 기능: 자격 항목을 순회하며 최신 거래 검증과 계산 저장을 항목별 단일 트랜잭션으로 수행합니다.
+     * 날짜: 2026-12-04
+     * 기능: 최대 백 건을 한 트랜잭션에서 잠금 재검증하고 결과를 묶음 저장하며 실패한 묶음은 롤백합니다.
      */
     public int calculatePending() {
-        long after = 0;
-        int calculated = 0;
+        long after=0;
+        int calculated=0;
         while (true) {
-            var ids = repository.findAfter(after);
+            var ids=repository.findAfter(after);
             if (ids.isEmpty()) return calculated;
-            for (long id : ids) {
-                Boolean saved = transaction.execute(tx -> calculateLocked(id));
-                if (Boolean.TRUE.equals(saved)) calculated++;
-            }
-            after = ids.getLast();
+            Integer count=transaction.execute(tx -> calculatePage(ids));
+            if (count!=null) calculated+=count;
+            after=ids.getLast();
         }
     }
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
-     * 기능: 자격 변경 시 계산을 차단하고 유효한 항목만 계약 근거와 함께 계산 완료 처리합니다.
+     * 날짜: 2026-12-04
+     * 기능: 자격을 묶음 재검증한 뒤 유효한 항목의 계약 금액을 계산하고 보류·계산 결과를 함께 저장합니다.
      */
-    private boolean calculateLocked(long id) {
-        var facts = eligibility.findLocked(id);
-        if (facts.isEmpty()) return false;
-        LocalDateTime now = LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
-        var decision = SettlementEligibilityService.decide(facts.get(),now);
-        eligibility.save(facts.get(),decision.status(),decision.reason(),decision.qualifiedAt(),now);
-        if (!"ELIGIBLE".equals(decision.status())) return false;
-        var input = repository.findLocked(id);
-        if (input.isEmpty()) return false;
-        Amounts amounts;
-        try {
-            amounts = calculate(input.get());
-        } catch (IllegalArgumentException e) {
-            repository.block(id,e.getMessage());
-            return false;
+    private int calculatePage(java.util.List<Long> ids) {
+        var eligibilityRows=new java.util.ArrayList<SettlementEligibilityRepository.Update>();
+        var eligibleIds=new java.util.ArrayList<Long>();
+        for (var facts : eligibility.findAllLocked(ids)) {
+            var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
+            var decision=SettlementEligibilityService.decide(facts,now);
+            eligibilityRows.add(new SettlementEligibilityRepository.Update(facts,decision.status(),decision.reason(),decision.qualifiedAt(),now));
+            if ("ELIGIBLE".equals(decision.status())) eligibleIds.add(facts.id());
         }
-        repository.save(id,input.get(),amounts.fee(),amounts.seller(),now);
-        return true;
+        eligibility.saveAll(eligibilityRows);
+        var rows=new java.util.ArrayList<SettlementCalculationRepository.Update>();
+        var blocked=new java.util.ArrayList<SettlementCalculationRepository.Block>();
+        for (var locked : repository.findAllLocked(eligibleIds)) {
+            Amounts amounts;
+            try {
+                amounts=calculate(locked.input());
+            } catch (IllegalArgumentException e) {
+                blocked.add(new SettlementCalculationRepository.Block(locked.id(),e.getMessage()));
+                continue;
+            }
+            rows.add(new SettlementCalculationRepository.Update(locked.id(),locked.input(),amounts.fee(),amounts.seller(),
+                LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC)));
+        }
+        repository.blockAll(blocked);
+        repository.saveAll(rows);
+        return rows.size();
     }
 }

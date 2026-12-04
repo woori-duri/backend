@@ -1,6 +1,6 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-03
+ * 날짜: 2026-12-04
  * 기능: 계약별 기준 시각과 경과 일수 및 거래 변경·보류 판정을 검증합니다.
  */
 package com.woori.wooriduri.settlement.service;
@@ -88,22 +88,22 @@ class SettlementEligibilityServiceTest {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
+     * 날짜: 2026-12-04
      * 기능: 잠금 재조회에서 승인된 항목이 사라지면 저장하지 않고 다음 커서로 진행합니다.
      */
     @Test @SuppressWarnings("unchecked") void skipsChangedItemsAndSavesDeterministicTime() {
         var repository=mock(SettlementEligibilityRepository.class);
         var transaction=mock(TransactionTemplate.class);
-        when(transaction.execute(any())).thenAnswer(call -> ((TransactionCallback<Boolean>)call.getArgument(0)).doInTransaction(null));
+        when(transaction.execute(any())).thenAnswer(call -> ((TransactionCallback<Object>)call.getArgument(0)).doInTransaction(null));
         var service=new SettlementEligibilityService(repository,transaction,
             Clock.fixed(now.toInstant(ZoneOffset.UTC),ZoneOffset.UTC));
         var f=normal("PG","PAYMENT_APPROVED","1",now.minusDays(2));
         when(repository.findAfter(0)).thenReturn(List.of(1L,2L));
         when(repository.findAfter(2)).thenReturn(List.of());
-        when(repository.findLocked(1)).thenReturn(Optional.of(f));
-        when(repository.findLocked(2)).thenReturn(Optional.empty());
+        when(repository.findAllLocked(List.of(1L,2L))).thenReturn(List.of(f));
         assertEquals(1,service.evaluatePending());
-        verify(repository).save(f,"ELIGIBLE",null,now.minusDays(1),now);
+        verify(repository).saveAll(List.of(new SettlementEligibilityRepository.Update(f,"ELIGIBLE",null,now.minusDays(1),now)));
+        verify(transaction,times(1)).execute(any());
         verify(repository).findAfter(2);
     }
 }

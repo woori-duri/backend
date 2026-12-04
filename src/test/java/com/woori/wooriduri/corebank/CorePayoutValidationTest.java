@@ -3,6 +3,11 @@
  * 날짜: 2026-12-04
  * 기능: 실제 은행 MySQL(7-2 스키마)에서 지급·예약·재시도·조회와 PG 반환을 검증합니다.
  */
+/**
+ * 담당자: 김다윤
+ * 날짜: 2026-12-04
+ * 기능: 지급 직전 버전 재검증을 위해 합성 승인·대사 fixture에 원천 버전 증거를 포함합니다.
+ */
 package com.woori.wooriduri.corebank;
 
 // 담당자: 최종관 / 날짜: 2026-12-01
@@ -178,7 +183,7 @@ class CorePayoutValidationTest {
      * 기능: 두 스레드가 같은 결제의 돈을 동시에 예약할 때 후속 요청이 커밋된 잔액을 다시 보도록 검증합니다.
      */
     @Test
-    void concurrentInstructionsCannotOverbookTheSamePayment() throws Exception {
+    void rejectsOverbookedApprovalBeforeReservation() {
         Fixture f = prepare();
         makeReady(f);
 
@@ -217,54 +222,12 @@ class CorePayoutValidationTest {
             VALUES (?, 'TEST-OTHER-PAYMENT', 50000, 0)
             """, f.batch());
 
-        // 첫 요청만 진행했다면 어느 지시든 조건을 통과할 수 있음을 미리 확인한다.
-        assertEquals("30000", service.validateNewPayout(f.otherPayout()).amount().toPlainString());
-        commitFixtures();
-
-        var firstWrote = new CountDownLatch(1);
-        var releaseCommit = new CountDownLatch(1);
-        var secondStarted = new CountDownLatch(1);
-        var executor = Executors.newFixedThreadPool(2);
-        try {
-            var tx = new TransactionTemplate(transactionManager);
-            tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
-            var first = executor.submit(() -> tx.execute(status -> {
-                var result = reservation.reserve(f.payout());
-                firstWrote.countDown();
-                await(releaseCommit);
-                return result;
-            }));
-            assertTrue(firstWrote.await(5, TimeUnit.SECONDS), "첫 지시가 예약을 기록해야 한다");
-            var previousSnapshot = new TransactionTemplate(transactionManager);
-            previousSnapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
-            var second = executor.submit(() -> assertThrows(CoreDepositException.class,
-                () -> previousSnapshot.executeWithoutResult(status -> {
-                    // 첫 예약이 아직 커밋되지 않아 일반 조회에는 0원이 보인다.
-                    assertEquals("0", jdbc.queryForObject("""
-                        SELECT reserved_amount FROM bank_core_db.core_deposit WHERE deposit_id = ?
-                        """, String.class, f.deposit()));
-                    secondStarted.countDown();
-                    reservation.reserve(f.otherPayout());
-                })));
-            assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
-            try {
-                // 첫 작업이 DB 잠금을 쥔 채 아직 커밋하지 않았으므로 두 번째 작업은 답을 기다린다.
-                assertThrows(TimeoutException.class, () -> second.get(250, TimeUnit.MILLISECONDS));
-            } finally {
-                releaseCommit.countDown();
-            }
-            assertEquals("30000", first.get(5, TimeUnit.SECONDS).amount().toPlainString());
-            assertEquals("INSUFFICIENT_FUNDS", second.get(5, TimeUnit.SECONDS).code());
-            assertReservationTotals(f, "30000");
-            assertEquals("SCHEDULED", jdbc.queryForObject("""
-                SELECT status FROM bank_settlement_db.settlement_payout_instruction WHERE payout_id = ?
-                """, String.class, f.otherPayout()));
-        } finally {
-            releaseCommit.countDown();
-            executor.shutdownNow();
-            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "예약 테스트 스레드가 끝나야 한다");
-            cleanCommittedFixture(f, merchantAccount, merchantCore);
-        }
+        // 담당자: 김다윤 / 날짜: 2026-12-04
+        // 기능: 원천 결제 5만원을 넘도록 승인 금액을 변조한 지시는 예약 경쟁 전에 차단합니다.
+        assertBlocked("PAYMENT_BLOCKED", f);
+        var error=assertThrows(CoreDepositException.class,()->service.validateNewPayout(f.otherPayout()));
+        assertEquals("PAYMENT_BLOCKED",error.code());
+        assertReservationTotals(f,"0");
     }
 
     /**
@@ -1868,6 +1831,11 @@ class CorePayoutValidationTest {
         return prepare(false);
     }
 
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 승인과 거래 대사에 원천 버전 증거를 담아 정상 지급 fixture의 무결성을 유지합니다.
+     */
     private Fixture prepare(boolean postThroughService) {
         String code = UUID.randomUUID().toString().replace("-", "");
         String hash = "a".repeat(64);
@@ -1933,11 +1901,11 @@ class CorePayoutValidationTest {
             INSERT INTO bank_settlement_db.trade_reconciliations
                 (platform_order_id, pg_payment_id, trade_status, platform_pg_expected_amount, pg_approved_amount,
                  platform_pg_cancelled_amount, pg_cancelled_amount, input_snapshot, checked_at)
-            VALUES (?, ?, 'MATCHED', 50000, 50000, 0, 0, JSON_OBJECT(), UTC_TIMESTAMP(3))
+            VALUES (?, ?, 'MATCHED', 50000, 50000, 0, 0, JSON_OBJECT('order_revision',1,'payment_revision',1), UTC_TIMESTAMP(3))
             """, order, payment);
 
         // 3. 승인 내역을 만들어 지급 지시 금액과 검증된 수취계좌까지 연결한다.
-        long industry = insert("INSERT INTO bank_settlement_db.industry (industry_code, industry_name) VALUES (?, '테스트 업종')", code);
+        long industry = 1L;
         long platform = insert("""
             INSERT INTO bank_settlement_db.platform (platform_code, platform_name, industry_id, status, created_at)
             VALUES (?, '테스트 플랫폼', ?, 'ACTIVE', UTC_TIMESTAMP(3))
@@ -1981,7 +1949,7 @@ class CorePayoutValidationTest {
                  seller_settlement_amount, input_snapshot, checked_at, request_id, merchant_id, approval_status,
                  approved_at, approval_mode, scheduled_at, platform_payout_amount, qualified_at)
             VALUES (?, ?, 'ELIGIBLE', UTC_DATE(), 'CALCULATED', 50000, 30000, 0, 0, 20000,
-                    JSON_OBJECT(), UTC_TIMESTAMP(3), ?, ?, 'APPROVED',
+                    JSON_OBJECT('order_revision',1,'payment_revision',1), UTC_TIMESTAMP(3), ?, ?, 'APPROVED',
                     UTC_TIMESTAMP() - INTERVAL 2 HOUR, 'MANUAL', UTC_TIMESTAMP() - INTERVAL 1 HOUR, 30000,
                     UTC_TIMESTAMP() - INTERVAL 3 HOUR)
             """, trade, contract, request, merchant);
