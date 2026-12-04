@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-04
- * 기능: 명세 합계·입금·결제 조건을 검증하고 배치 단위로 대사와 재원 연결을 확정합니다.
+ * 기능: 취소 여부와 재원 대사를 분리하여 명세·입금이 일치한 결제의 재원 귀속을 원자적으로 확정합니다.
  */
 package com.woori.wooriduri.settlement.service;
 
@@ -125,12 +125,14 @@ public class PgFundingReconciliationService {
     /**
      * 담당자: 김다윤
      * 날짜: 2026-12-04
-     * 기능: 결제 소유·상태·통화·금액·수수료와 기존 재원 연결을 검사합니다.
+     * 기능: 승인·취소 결제의 명세 금액과 재원 귀속을 검증하고 취소에 따른 지급 제외는 지급 심사에 맡깁니다.
      */
     static String paymentReason(Batch b,Item item,Payment p) {
         if (!b.platform().equals(p.platform()) || !b.mid().equals(p.mid())) return "PAYMENT_OWNER_MISMATCH";
         if (!b.currency().equals(p.currency())) return "PAYMENT_CURRENCY_MISMATCH";
-        if (!"APPROVED".equals(p.status())) return "PAYMENT_NOT_APPROVED";
+        // 명세에 포함되어 실제 입금된 취소 결제도 반환할 재원 연결을 보존한다.
+        // 지급 심사와 계정계가 취소 결제의 지급을 별도로 차단한다.
+        if (!List.of("APPROVED","CANCELED").contains(p.status())) return "PAYMENT_NOT_APPROVED";
         if (p.depositId()!=null || p.allocated()!=null) return "PAYMENT_ALREADY_ALLOCATED";
         if (p.amount().compareTo(item.amount())!=0) return "PAYMENT_AMOUNT_MISMATCH";
         if (p.fee().signum()!=0 || item.fee().signum()!=0) return "PG_FEE_MISMATCH";

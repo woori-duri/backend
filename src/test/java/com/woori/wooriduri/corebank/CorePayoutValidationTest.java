@@ -6,7 +6,7 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-04
- * 기능: 지급 직전 버전 재검증을 위해 합성 승인·대사 fixture에 원천 버전 증거를 포함합니다.
+ * 기능: 승인·대사 fixture의 원천 버전 증거를 보존하고 템플릿 버전을 격리해 중복 지급·반환 테스트 충돌을 막습니다.
  */
 package com.woori.wooriduri.corebank;
 
@@ -316,6 +316,11 @@ class CorePayoutValidationTest {
      * 날짜: 2026-11-29
      * 기능: 서로 다른 DB 연결에서 같은 지급 지시를 동시에 실행해도 한 건만 반영되는지 확인합니다.
      */
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 지급 지시별 요청 키를 사용해 이전 테스트 실행과의 충돌 없이 중복 방지를 검증합니다.
+     */
     @Test
     void concurrentTransfersPayAnInstructionOnlyOnce() throws Exception {
         Fixture f = prepare();
@@ -327,11 +332,11 @@ class CorePayoutValidationTest {
         try {
             var first = executor.submit(() -> {
                 await(start);
-                return transfer.execute("test-settlement", "concurrent-a", Long.toString(f.payout()));
+                return transfer.execute("test-settlement", "concurrent-a-"+f.payout(), Long.toString(f.payout()));
             });
             var second = executor.submit(() -> {
                 await(start);
-                return transfer.execute("test-settlement", "concurrent-b", Long.toString(f.payout()));
+                return transfer.execute("test-settlement", "concurrent-b-"+f.payout(), Long.toString(f.payout()));
             });
             start.countDown();
             assertEquals(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
@@ -716,6 +721,11 @@ class CorePayoutValidationTest {
      * 날짜: 2026-11-29
      * 기능: 재시도 원장 오류가 실패 이력과 기존 예약을 되돌리고 같은 키로 다시 실행할 수 있는지 검사합니다.
      */
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 지급 지시별 요청 키를 사용해 이전 테스트 실행과의 충돌 없이 중복 방지를 검증합니다.
+     */
     @Test
     void rollsBackRetryAndPreservesThePreviousFailedResult() {
         Fixture f = prepare();
@@ -739,7 +749,7 @@ class CorePayoutValidationTest {
             var reason = new CoreTransferRetryRequest("원인 확인", "FAILED");
             String id = Long.toString(f.payout());
             assertThrows(DataAccessResourceFailureException.class,
-                () -> transfer.retry("test-settlement", "retry-after-rollback", id, reason));
+                () -> transfer.retry("test-settlement", "retry-after-rollback-"+f.payout(), id, reason));
             assertEquals("FAILED:1:테스트 실패", jdbc.queryForObject("""
                 SELECT CONCAT(status, ':', attempt_count, ':', failure_reason)
                 FROM bank_core_db.core_transfer WHERE payout_id = ?
@@ -760,7 +770,7 @@ class CorePayoutValidationTest {
             assertEquals(0, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM bank_core_db.core_transfer_request WHERE payout_id = ?
                 """, Integer.class, f.payout()));
-            assertEquals(2, transfer.retry("test-settlement", "retry-after-rollback", id, reason).attemptCount());
+            assertEquals(2, transfer.retry("test-settlement", "retry-after-rollback-"+f.payout(), id, reason).attemptCount());
             assertCompletedTransfer(f, 2);
         } finally {
             cleanCommittedFixture(f);
@@ -771,6 +781,11 @@ class CorePayoutValidationTest {
      * 담당자: 최종관
      * 날짜: 2026-11-29
      * 기능: 두 개의 DB 연결에서 동시 재시도를 해도 차수가 한 번만 증가하고 돈도 한 번만 이동하는지 검사합니다.
+     */
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 지급 지시별 요청 키를 사용해 이전 테스트 실행과의 충돌 없이 중복 방지를 검증합니다.
      */
     @Test
     void concurrentRetryIncrementsAttemptOnlyOnce() throws Exception {
@@ -785,11 +800,11 @@ class CorePayoutValidationTest {
             String id = Long.toString(f.payout());
             var first = executor.submit(() -> {
                 await(start);
-                return transfer.retry("test-settlement", "retry-a", id, body);
+                return transfer.retry("test-settlement", "retry-a-"+f.payout(), id, body);
             });
             var second = executor.submit(() -> {
                 await(start);
-                return transfer.retry("test-settlement", "retry-b", id, body);
+                return transfer.retry("test-settlement", "retry-b-"+f.payout(), id, body);
             });
             start.countDown();
             assertEquals(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
@@ -1775,8 +1790,13 @@ class CorePayoutValidationTest {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-11-29
-     * 기능: 커밋한 테스트 자료만 외래키의 역순으로 제거합니다.
+     * 날짜: 2026-12-04
+     * 기능: 커밋한 테스트 자료와 전용 업종만 외래키의 역순으로 제거합니다.
+     */
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 해당 fixture의 템플릿만 제거하고 공유 업종과 다른 테스트의 템플릿을 보존합니다.
      */
     private void cleanCommittedFixture(Fixture f, Long merchantAccount, Long merchantCore) {
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
@@ -1789,7 +1809,7 @@ class CorePayoutValidationTest {
             jdbc.update("DELETE FROM bank_settlement_db.trade_reconciliations WHERE trade_reconciliation_id = ?", f.trade());
             jdbc.update("DELETE FROM bank_settlement_db.platform_merchant_contract WHERE contract_id = ?", f.contract());
             jdbc.update("DELETE FROM bank_settlement_db.platform_template WHERE platform_id = ?", f.platform());
-            jdbc.update("DELETE FROM bank_settlement_db.industry_template WHERE industry_id = ?", f.industry());
+            jdbc.update("DELETE FROM bank_settlement_db.industry_template WHERE template_id = ?", f.industryTemplate());
             jdbc.update("UPDATE bank_settlement_db.platform SET settlement_account_id = NULL WHERE platform_id = ?", f.platform());
             jdbc.update("UPDATE bank_settlement_db.merchant SET settlement_account_id = NULL WHERE merchant_id = ?", f.merchant());
             jdbc.update("DELETE FROM bank_settlement_db.settlement_account WHERE account_id = ?", f.settlementAccount());
@@ -1799,6 +1819,7 @@ class CorePayoutValidationTest {
             }
             jdbc.update("DELETE FROM bank_settlement_db.merchant WHERE merchant_id = ?", f.merchant());
             jdbc.update("DELETE FROM bank_settlement_db.platform WHERE platform_id = ?", f.platform());
+            // 이 테스트가 만든 전용 업종만 지운다.
             jdbc.update("DELETE FROM bank_settlement_db.industry WHERE industry_id = ?", f.industry());
             jdbc.update("DELETE FROM bank_settlement_db.pg_settlement_reconciliations WHERE batch_item_id = ?", f.batchItem());
             jdbc.update("DELETE FROM bank_settlement_db.pg_deposit_reconciliations WHERE batch_record_id = ?", f.batch());
@@ -1820,7 +1841,7 @@ class CorePayoutValidationTest {
     private record Fixture(long payout, long otherPayout, long deposit, long item, long order, long recipient,
                            long fund, long clearing, long message, long payment, long batch, long batchItem,
                            long trade, long industry, long platform, long merchant, long settlementAccount,
-                           long request, long contract) {}
+                           long request, long contract, long industryTemplate) {}
 
     /**
      * 담당자: 최종관
@@ -1834,7 +1855,7 @@ class CorePayoutValidationTest {
     /**
      * 담당자: 김다윤
      * 날짜: 2026-12-04
-     * 기능: 승인과 거래 대사에 원천 버전 증거를 담아 정상 지급 fixture의 무결성을 유지합니다.
+     * 기능: 원천 버전 증거와 고유한 템플릿 버전을 사용해 기존 데이터와 충돌하지 않는 지급 fixture를 생성합니다.
      */
     private Fixture prepare(boolean postThroughService) {
         String code = UUID.randomUUID().toString().replace("-", "");
@@ -1930,8 +1951,8 @@ class CorePayoutValidationTest {
         long industryTemplate = insert("""
             INSERT INTO bank_settlement_db.industry_template
                 (industry_id, version, status, recipients, fee_policy, confirm_rule, settlement_cycle, custom_fields, law_refs)
-            VALUES (?, 'TEST', 'DRAFT', JSON_ARRAY(), JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(), JSON_ARRAY())
-            """, industry);
+            VALUES (?, ?, 'DRAFT', JSON_ARRAY(), JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(), JSON_OBJECT(), JSON_ARRAY())
+            """, industry, code);
         long platformTemplate = insert("""
             INSERT INTO bank_settlement_db.platform_template
                 (platform_id, industry_template_id, version, status, override_fields, final_fields, created_at)
@@ -1968,7 +1989,7 @@ class CorePayoutValidationTest {
             """, item, deposit, settlementAccount, fund, recipient);
         return new Fixture(payout, otherPayout, deposit, item, order, recipient, fund, clearing, message,
             payment, batch, batchItem, trade, industry, platform, merchant, settlementAccount,
-            request, contract);
+            request, contract, industryTemplate);
     }
 
     private long addAccount(String number, String ownerType, long balance) {
