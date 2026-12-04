@@ -39,20 +39,23 @@ public class SettlementPayoutCheckRepository {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-03
-     * 기능: 은행 MySQL의 승인 항목·입금·계좌를 잠그고 계좌번호 없이 검증 근거를 읽습니다.
+     * 날짜: 2026-12-04
+     * 기능: 지정한 UTC 기준 시각으로 단일 항목의 지급 검증 근거를 잠금 조회합니다.
      */
-    public Optional<Facts> findLocked(long id) {
-        return findAllLocked(List.of(id)).stream().findFirst();
+    public Optional<Facts> findLocked(long id, LocalDateTime asOf) {
+        return findAllLocked(List.of(id),asOf).stream().findFirst();
     }
 
     /**
      * 담당자: 김다윤
      * 날짜: 2026-12-04
-     * 기능: 기존 상태 보호 조건을 유지하며 항목 번호 순서로 최대 백 건의 근거를 잠금 조회합니다.
+     * 기능: 선택한 UTC 기준 시각으로 지급일을 판단하며 최대 백 건의 근거를 잠금 조회합니다.
      */
-    public List<Facts> findAllLocked(List<Long> ids) {
+    public List<Facts> findAllLocked(List<Long> ids, LocalDateTime asOf) {
         if (ids.isEmpty()) return List.of();
+        var parameters=new java.util.ArrayList<Object>();
+        java.util.Collections.addAll(parameters,asOf,asOf);
+        parameters.addAll(ids);
         return bank.query("""
             SELECT i.seller_settlement_item_id,r.platform_id,i.merchant_id,
               COALESCE(i.scheduled_payout_date,pc.scheduled_payout_date) AS payout_date,
@@ -61,8 +64,8 @@ public class SettlementPayoutCheckRepository {
               p.payment_record_id,p.deposit_id,
               i.approval_status='APPROVED' AND i.approved_at<=UTC_TIMESTAMP(3)
                 AND i.eligibility_status='ELIGIBLE' AND i.calculation_status='CALCULATED' AS approved,
-              i.scheduled_at<=UTC_TIMESTAMP(3)
-                AND i.scheduled_payout_date<=DATE(TIMESTAMPADD(HOUR,9,UTC_TIMESTAMP(3))) AS due,
+              i.scheduled_at<=?
+                AND i.scheduled_payout_date<=DATE(TIMESTAMPADD(HOUR,9,?)) AS due,
               tr.trade_status='MATCHED' AND o.currency='KRW' AND p.currency='KRW'
                 AND o.pg_id=p.pg_id AND o.pg_payment_id=p.payment_id
                 AND o.platform_id=p.platform_id AND o.order_id=p.order_id
@@ -137,7 +140,7 @@ public class SettlementPayoutCheckRepository {
                 rs.getBoolean("trade_clear"),rs.getBoolean("canceled"),rs.getBoolean("held"),rs.getBoolean("order_completed"),
                 rs.getBoolean("recipient_valid"),rs.getBoolean("source_valid"),rs.getBoolean("deposit_matched"),
                 rs.getBoolean("payment_linked"),rs.getBoolean("reconciliation_mismatch"),rs.getBoolean("duplicate_found"),
-                rs.getBigDecimal("allocated_amount"),rs.getBigDecimal("deposit_available"),rs.getBigDecimal("account_available")),ids.toArray());
+                rs.getBigDecimal("allocated_amount"),rs.getBigDecimal("deposit_available"),rs.getBigDecimal("account_available")),parameters.toArray());
     }
 
     /**

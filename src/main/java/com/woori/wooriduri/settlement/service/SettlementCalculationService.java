@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-04
- * 기능: 정산 자격을 재검증하고 계약 수수료를 원 단위 반올림하여 정산액을 계산합니다.
+ * 기능: 정산 자격을 재검증하고 계약 수수료를 원 단위 반올림하여 정산액을 계산합니다. 선택 기준 시각으로 판정합니다.
  */
 package com.woori.wooriduri.settlement.service;
 
@@ -69,12 +69,21 @@ public class SettlementCalculationService {
      * 기능: 최대 백 건을 한 트랜잭션에서 잠금 재검증하고 결과를 묶음 저장하며 실패한 묶음은 롤백합니다.
      */
     public int calculatePending() {
+        return calculatePending(LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 전달받은 UTC 기준 시각으로 정산·지급 조건을 판단하고 처리 기록은 실제 시각으로 저장합니다.
+     */
+    public int calculatePending(LocalDateTime asOf) {
         long after=0;
         int calculated=0;
         while (true) {
             var ids=repository.findAfter(after);
             if (ids.isEmpty()) return calculated;
-            Integer count=transaction.execute(tx -> calculatePage(ids));
+            Integer count=transaction.execute(tx -> calculatePage(ids,asOf));
             if (count!=null) calculated+=count;
             after=ids.getLast();
         }
@@ -85,12 +94,12 @@ public class SettlementCalculationService {
      * 날짜: 2026-12-04
      * 기능: 자격을 묶음 재검증한 뒤 유효한 항목의 계약 금액을 계산하고 보류·계산 결과를 함께 저장합니다.
      */
-    private int calculatePage(java.util.List<Long> ids) {
+    private int calculatePage(java.util.List<Long> ids, LocalDateTime asOf) {
         var eligibilityRows=new java.util.ArrayList<SettlementEligibilityRepository.Update>();
         var eligibleIds=new java.util.ArrayList<Long>();
         for (var facts : eligibility.findAllLocked(ids)) {
             var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
-            var decision=SettlementEligibilityService.decide(facts,now);
+            var decision=SettlementEligibilityService.decide(facts,asOf);
             eligibilityRows.add(new SettlementEligibilityRepository.Update(facts,decision.status(),decision.reason(),decision.qualifiedAt(),now));
             if ("ELIGIBLE".equals(decision.status())) eligibleIds.add(facts.id());
         }

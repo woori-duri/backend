@@ -60,14 +60,14 @@ class SettlementApprovalServiceTest {
         when(repository.findAfter(0)).thenReturn(List.of(1L,2L,3L));
         when(repository.findAfter(3)).thenReturn(List.of());
         var normal=new Facts(1,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","0",
-            "PAID",null,null,now.minusDays(1),"APPROVED",false,false,null);
+            "PAID",null,null,now.plusHours(1),"APPROVED",false,false,null);
         var canceled=new Facts(2,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","0",
             "CANCELED",null,null,now.minusDays(1),"CANCELED",true,false,null);
         when(eligibility.findAllForApproval(List.of(1L,2L,3L))).thenReturn(List.of(normal,canceled));
         when(repository.findAllLocked(List.of(1L,2L))).thenReturn(List.of(
-            input(true,"9700",cycle(),now.minusDays(1),now),input(2,true,"9700",cycle(),now.minusDays(1),now)));
+            input(true,"9700",cycle().replace("\"payout_days\":1","\"payout_days\":0"),now.plusHours(1),now),input(2,true,"9700",cycle(),now.minusDays(1),now)));
         when(repository.approveAll(List.of(new SettlementApprovalRepository.Approval(1,now)))).thenReturn(1);
-        assertEquals(new SettlementApprovalService.Result(1,1),service.approvePending());
+        assertEquals(new SettlementApprovalService.Result(1,1),service.approvePending(now.plusDays(2)));
         verify(repository).holdAll(List.of(new SettlementApprovalRepository.Hold(2,"TRADE_CANCELED_OR_REFUNDED",now)));
         verify(repository).approveAll(List.of(new SettlementApprovalRepository.Approval(1,now)));
         verify(repository).findAllLocked(List.of(1L,2L));

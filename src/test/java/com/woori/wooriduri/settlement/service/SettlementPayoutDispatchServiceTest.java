@@ -16,6 +16,7 @@ import com.woori.wooriduri.settlement.repository.SettlementPayoutCheckRepository
 import com.woori.wooriduri.settlement.repository.SettlementPayoutInstructionRepository;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 class SettlementPayoutDispatchServiceTest {
+    private final LocalDateTime asOf=LocalDateTime.parse("2026-12-05T14:59:59.999");
     private final SettlementPayoutInstructionRepository instructions=mock(SettlementPayoutInstructionRepository.class);
     private final SettlementPayoutCheckRepository checks=mock(SettlementPayoutCheckRepository.class);
     private final CoreTransferService transfers=mock(CoreTransferService.class);
@@ -48,8 +50,8 @@ class SettlementPayoutDispatchServiceTest {
         when(instructions.findPayableAfter(0)).thenReturn(List.of(1L));
         when(instructions.findTargets(1)).thenReturn(Optional.of(targets));
         when(instructions.lockTargets(targets)).thenReturn(true);
-        when(checks.findAllLocked(List.of(1L))).thenReturn(List.of(facts(due,platformFee)));
-        when(instructions.insertInstructions(1)).thenReturn(platformFee?2:1);
+        when(checks.findAllLocked(eq(List.of(1L)),any(LocalDateTime.class))).thenReturn(List.of(facts(due,platformFee)));
+        when(instructions.insertInstructions(eq(1L),any(LocalDateTime.class))).thenReturn(platformFee?2:1);
     }
     private CoreTransferResponse succeeded(long id) {
         return new CoreTransferResponse(Long.toString(id),"1","1","2","10000","synthetic","SUCCEEDED",1,null,null,null);
@@ -65,10 +67,11 @@ class SettlementPayoutDispatchServiceTest {
         when(instructions.findPendingAfter(0)).thenReturn(List.of(10L,11L));
         when(transfers.execute("settlement-batch","settlement-payout-10","10")).thenReturn(succeeded(10));
         when(transfers.execute("settlement-batch","settlement-payout-11","11")).thenReturn(succeeded(11));
-        var result=service.dispatchPayable();
+        var result=service.dispatchPayable(asOf);
         assertEquals(1,result.preparedItems());assertEquals(2,result.createdInstructions());assertEquals(2,result.paidInstructions());
         var order=inOrder(instructions,transfers);
-        order.verify(instructions).insertInstructions(1);
+        verify(checks).findAllLocked(List.of(1L),asOf);
+        order.verify(instructions).insertInstructions(1,asOf);
         order.verify(transfers).execute("settlement-batch","settlement-payout-10","10");
         order.verify(transfers).execute("settlement-batch","settlement-payout-11","11");
     }
@@ -78,14 +81,14 @@ class SettlementPayoutDispatchServiceTest {
         var result=service.dispatchPayable();
         assertEquals(1,result.blockedItems());
         assertTrue(result.reasons().containsKey("PAYOUT_NOT_DUE"));
-        verify(instructions,never()).insertInstructions(anyLong());verifyNoInteractions(transfers);
+        verify(instructions,never()).insertInstructions(anyLong(),any(LocalDateTime.class));verifyNoInteractions(transfers);
     }
 
     @Test void resumesExistingInstructionsWithoutCreatingNewOnes() {
         when(instructions.findPendingAfter(0)).thenReturn(List.of(11L));
         when(transfers.execute("settlement-batch","settlement-payout-11","11")).thenReturn(succeeded(11));
         assertEquals(1,service.dispatchPayable().paidInstructions());
-        verify(instructions,never()).insertInstructions(anyLong());
+        verify(instructions,never()).insertInstructions(anyLong(),any(LocalDateTime.class));
     }
 
     @Test void reportsCoreBlockingAndDoesNotAutomaticallyRetryFailedTransfers() {
@@ -102,7 +105,7 @@ class SettlementPayoutDispatchServiceTest {
         assertEquals(1,service.dispatchPayable().createdInstructions());
         reset(instructions,checks);
         prepare(true,true);
-        when(instructions.insertInstructions(1)).thenReturn(1);
+        when(instructions.insertInstructions(eq(1L),any(LocalDateTime.class))).thenReturn(1);
         assertThrows(IllegalStateException.class,service::dispatchPayable);
         verifyNoInteractions(transfers);
     }

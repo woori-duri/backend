@@ -60,18 +60,18 @@ class SettlementCalculationServiceTest {
             Clock.fixed(now.toInstant(ZoneOffset.UTC),ZoneOffset.UTC));
         when(repository.findAfter(0)).thenReturn(List.of(1L,2L,3L));
         when(repository.findAfter(3)).thenReturn(List.of());
-        var valid=new Facts(1,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","0",
+        var valid=new Facts(1,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","2",
             "PAID",null,null,now.minusDays(1),"APPROVED",false,false,null);
         var canceled=new Facts(2,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","0",
             "CANCELED",null,null,now.minusDays(1),"CANCELED",true,false,null);
         when(eligibility.findAllLocked(List.of(1L,2L,3L))).thenReturn(List.of(valid,canceled));
         var in=input("1050",100);
         when(repository.findAllLocked(List.of(1L))).thenReturn(List.of(new SettlementCalculationRepository.LockedInput(1,in)));
-        assertEquals(1,service.calculatePending());
+        assertEquals(1,service.calculatePending(now.plusDays(2)));
         verify(repository).saveAll(List.of(new SettlementCalculationRepository.Update(1,in,new BigDecimal("11"),new BigDecimal("1039"),now)));
         verify(repository).findAllLocked(List.of(1L));
         verify(eligibility).saveAll(List.of(
-            new SettlementEligibilityRepository.Update(valid,"ELIGIBLE",null,now.minusDays(1),now),
+            new SettlementEligibilityRepository.Update(valid,"ELIGIBLE",null,now.plusDays(1),now),
             new SettlementEligibilityRepository.Update(canceled,"EXCLUDED","TRADE_CANCELED_OR_REFUNDED",null,now)));
         verify(transaction,times(1)).execute(any());
     }

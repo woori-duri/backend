@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-04
- * 기능: 승인 정산의 지급 시각·수취 계좌·입금 대사·재원을 검증하고 결과를 기록합니다.
+ * 기능: 승인 정산의 지급 시각·수취 계좌·입금 대사·재원을 검증하고 결과를 기록합니다. 선택 기준 시각으로 판정합니다.
  */
 package com.woori.wooriduri.settlement.service;
 
@@ -91,6 +91,15 @@ public class SettlementPayoutCheckService {
      * 기능: 최대 백 건을 한 트랜잭션에서 잠금 재검증하고 결과를 묶음 저장하며 실패한 묶음은 롤백합니다.
      */
     public Result checkPending() {
+        return checkPending(LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 전달받은 UTC 기준 시각으로 정산·지급 조건을 판단하고 처리 기록은 실제 시각으로 저장합니다.
+     */
+    public Result checkPending(LocalDateTime asOf) {
         long after=0;
         int payable=0,waiting=0,held=0,excluded=0;
         while (true) {
@@ -99,7 +108,7 @@ public class SettlementPayoutCheckService {
             Result page=transaction.execute(tx -> {
                 var rows=new ArrayList<SettlementPayoutCheckRepository.Update>();
                 int pagePayable=0,pageWaiting=0,pageHeld=0,pageExcluded=0;
-                for (var facts : repository.findAllLocked(ids)) {
+                for (var facts : repository.findAllLocked(ids,asOf)) {
                     if (facts.payoutDate()==null || facts.sellerAmount()==null) continue;
                     var decision=decide(facts);
                     var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
