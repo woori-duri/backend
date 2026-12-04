@@ -3,6 +3,11 @@
  * 날짜: 2026-12-03
  * 기능: 격리된 7-2 목데이터로 PG 입금, 계좌 조회, 지급, 환불 연동을 검증합니다.
  */
+/**
+ * 담당자: 김다윤
+ * 날짜: 2026-12-04
+ * 기능: 강화된 지급 재검증에 맞춰 합성 승인·대사 fixture에 실제 수집 버전 증거를 저장합니다.
+ */
 package com.woori.wooriduri.external;
 
 import java.math.BigDecimal;
@@ -494,6 +499,11 @@ class ExternalRefundMockDataIntegrationTest {
      * 날짜: 2026-11-30
      * 기능: 테스트 대사·승인 결과를 만들고 등록된 지급 계좌 ID를 지급 지시에 연결합니다.
      */
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 실제 수집 주문·결제의 버전을 승인·대사 증거에 저장하여 정상 지급 경로를 검증합니다.
+     */
     private long preparePayout(Case c, long deposit, boolean useSeededAccount) {
         // 팀 정산계의 테스트 대사·승인·지시를 준비한다. 지급 상태와 원장은 계정계가 직접 기록한다.
         long platformId = bank.queryForObject("""
@@ -508,8 +518,10 @@ class ExternalRefundMockDataIntegrationTest {
             INSERT INTO bank_settlement_db.trade_reconciliations
                 (platform_order_id, pg_payment_id, trade_status, platform_pg_expected_amount, pg_approved_amount,
                  platform_pg_cancelled_amount, pg_cancelled_amount, input_snapshot, checked_at)
-            VALUES (?, ?, 'MATCHED', ?, ?, 0, 0, JSON_OBJECT(), UTC_TIMESTAMP(3))
-            """, c.orderId(), c.paymentId(), c.amount(), c.amount());
+            VALUES (?, ?, 'MATCHED', ?, ?, 0, 0,
+                JSON_OBJECT('order_revision',(SELECT source_revision FROM bank_interface_db.interface_platform_order WHERE order_record_id=?),
+                            'payment_revision',(SELECT source_revision FROM bank_interface_db.interface_pg_payment WHERE payment_record_id=?)),UTC_TIMESTAMP(3))
+            """, c.orderId(), c.paymentId(), c.amount(), c.amount(),c.orderId(),c.paymentId());
         // 담당자: 최종관 / 날짜: 2026-12-03
         // 7-2 명세부터 계약은 플랫폼 템플릿과 입점사를 반드시 참조한다. 지급 검증용이므로 초안 계약으로 둔다.
         bank.update("""
@@ -543,7 +555,7 @@ class ExternalRefundMockDataIntegrationTest {
                  scheduled_payout_date, settlement_base_amount, platform_fee_amount, seller_discount_burden_amount,
                  seller_pg_fee_burden_amount, seller_settlement_amount, platform_payout_amount, qualified_at)
             SELECT tr.trade_reconciliation_id, r.request_id, c.contract_id, m.merchant_id, 'ELIGIBLE', 'CALCULATED',
-                   JSON_OBJECT(), UTC_TIMESTAMP(3), 'APPROVED', 'MANUAL',
+                   tr.input_snapshot, UTC_TIMESTAMP(3), 'APPROVED', 'MANUAL',
                    UTC_TIMESTAMP() - INTERVAL 2 HOUR, UTC_TIMESTAMP() - INTERVAL 1 HOUR,
                    UTC_DATE(), ?, 1000, 0, 0, ? - 1000, 1000, UTC_TIMESTAMP() - INTERVAL 3 HOUR
             FROM bank_settlement_db.trade_reconciliations tr

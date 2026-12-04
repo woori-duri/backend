@@ -1,11 +1,12 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-04
- * 기능: 정산 항목의 자격·계산·일정·승인·지급 검사를 묶음 실행하고 단계별 소요 시간을 기록합니다.
+ * 기능: 계약 미연결 항목을 복구한 뒤 정산 자격·계산·일정·승인·지급 검사를 순차 실행합니다.
  */
 package com.woori.wooriduri.settlement;
 
 import com.woori.wooriduri.settlement.service.SettlementEligibilityService;
+import com.woori.wooriduri.settlement.service.SettlementRequestService;
 import com.woori.wooriduri.settlement.service.SettlementCalculationService;
 import com.woori.wooriduri.settlement.service.SettlementScheduleService;
 import com.woori.wooriduri.settlement.service.SettlementApprovalService;
@@ -26,23 +27,28 @@ public class SettlementEligibilityRunner implements ApplicationRunner {
     private final SettlementScheduleService schedule;
     private final SettlementApprovalService approval;
     private final SettlementPayoutCheckService payoutCheck;
+    private final SettlementRequestService requests;
 
     public SettlementEligibilityRunner(SettlementEligibilityService service, SettlementCalculationService calculation,
-            SettlementScheduleService schedule, SettlementApprovalService approval, SettlementPayoutCheckService payoutCheck) {
+            SettlementScheduleService schedule, SettlementApprovalService approval, SettlementPayoutCheckService payoutCheck,
+            SettlementRequestService requests) {
         this.service = service;
         this.calculation = calculation;
         this.schedule = schedule;
         this.approval = approval;
         this.payoutCheck = payoutCheck;
+        this.requests = requests;
     }
 
     /**
      * 담당자: 김다윤
      * 날짜: 2026-12-04
-     * 기능: 기존 정산 항목의 자격 판정 후 금액과 지급 예정일 계산 후 자동 승인과 지급 가능 여부 검증을 수행하고 건수를 기록합니다.
+     * 기능: 단일 승인 계약을 재연결하고 기존 정산 항목의 자격부터 지급 가능 여부까지 검증합니다.
      */
     @Override
     public void run(ApplicationArguments args) {
+        int recovered=timed("계약 재연결",requests::reconnectMissingContracts);
+        log.info("계약 미연결 정산 복구 완료: {}건",recovered);
         int checked = timed("정산 자격 판정", service::evaluatePending);
         log.info("정산 자격 판정 완료: {}건", checked);
         int calculated = timed("정산 금액 계산", calculation::calculatePending);

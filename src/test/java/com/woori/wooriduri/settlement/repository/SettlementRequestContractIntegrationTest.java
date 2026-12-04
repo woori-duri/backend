@@ -40,6 +40,7 @@ class SettlementRequestContractIntegrationTest {
     @Autowired SettlementApprovalRepository approval;
     @Autowired SettlementPayoutCheckRepository payoutCheck;
     @Autowired @Qualifier("bankDataSource") javax.sql.DataSource bankSource;
+    @Autowired com.woori.wooriduri.corebank.service.CoreTransferService coreTransfers;
     private long platform;
     private long merchant;
     private long template;
@@ -374,6 +375,42 @@ class SettlementRequestContractIntegrationTest {
      */
     @Test
     void readsMatchedFundsAndVerifiedRecipientsWithoutReservingMoney() {
+        var fixture=matchedPayoutFixture();
+        long id=fixture.id(),source=fixture.source(),merchantCore=fixture.merchantCore(),platformCore=fixture.platformCore(),
+            merchantAccount=fixture.merchantAccount(),deposit=fixture.deposit(),batchItem=fixture.batchItem();
+        var facts=payoutCheck.findLocked(id).orElseThrow();
+        assertTrue(facts.recipientValid());
+        assertTrue(facts.sourceAccountValid());
+        assertTrue(facts.depositMatched());
+        assertTrue(facts.paymentLinked());
+        assertEquals(new java.math.BigDecimal("10000"),facts.depositAvailable());
+        payoutCheck.save(facts,"PAYABLE","SUFFICIENT","VALID","CLEAR","CLEAR",facts.allocated(),"[]","{}",java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
+        assertEquals("PAYABLE",bank.queryForObject("SELECT payout_status FROM bank_settlement_db.payout_checks WHERE seller_settlement_item_id=?",String.class,id));
+        assertEquals(new java.math.BigDecimal("0"),bank.queryForObject("SELECT reserved_amount FROM bank_core_db.core_deposit WHERE deposit_id=?",java.math.BigDecimal.class,deposit));
+        assertEquals(new java.math.BigDecimal("10000"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,source));
+        assertEquals(0,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=?",Integer.class,id));
+        bank.update("UPDATE bank_core_db.core_account SET status='FROZEN' WHERE account_id=?",merchantCore);
+        assertTrue(!payoutCheck.findLocked(id).orElseThrow().recipientValid());
+        bank.update("UPDATE bank_settlement_db.pg_settlement_reconciliations SET status='MISMATCHED' WHERE batch_item_id=?",batchItem);
+        assertTrue(payoutCheck.findLocked(id).orElseThrow().reconciliationMismatch());
+        insert("""
+            INSERT INTO bank_settlement_db.settlement_payout_instruction
+            (seller_settlement_item_id,deposit_id,settlement_account_id,from_account_id,to_account_id,
+             recipient_type,amount,scheduled_at,status,created_at)
+            VALUES (?,?,?,?,?,'MERCHANT',9700,UTC_TIMESTAMP(3),'SCHEDULED',UTC_TIMESTAMP(3))
+            """,id,deposit,merchantAccount,source,merchantCore);
+        assertTrue(payoutCheck.findLocked(id).orElseThrow().duplicate());
+    }
+
+    private record MatchedPayoutFixture(long id,long source,long merchantCore,long platformCore,
+                                        long merchantAccount,long deposit,long batchItem) {}
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 실제 사용자 계좌와 분리한 합성 입금·명세·수취 계좌를 구성하고 테스트 종료 시 롤백합니다.
+     */
+    private MatchedPayoutFixture matchedPayoutFixture() {
         long id=approvedPayoutItem();
         long source=syntheticCoreAccount("FUND",10000);
         long counter=syntheticCoreAccount("EXTERNAL_CLEARING",0);
@@ -420,28 +457,38 @@ class SettlementRequestContractIntegrationTest {
              statement_pg_fee_amount,status,input_snapshot,checked_at,payment_record_id)
             VALUES (?,10000,10000,0,0,'MATCHED','{}',UTC_TIMESTAMP(3),?)
             """,batchItem,payment);
+        return new MatchedPayoutFixture(id,source,merchantCore,platformCore,merchantAccount,deposit,batchItem);
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 정산 지급 지시가 기존 계정계에서 판매자·플랫폼으로 정확히 한 번 이체되고 반복 실행에 중복되지 않는지 검증합니다.
+     */
+    @Test
+    void dispatchesBothRecipientsThroughCoreAndDoesNotPayTwice() {
+        var fixture=matchedPayoutFixture();
+        long id=fixture.id();
         var facts=payoutCheck.findLocked(id).orElseThrow();
-        assertTrue(facts.recipientValid());
-        assertTrue(facts.sourceAccountValid());
-        assertTrue(facts.depositMatched());
-        assertTrue(facts.paymentLinked());
-        assertEquals(new java.math.BigDecimal("10000"),facts.depositAvailable());
         payoutCheck.save(facts,"PAYABLE","SUFFICIENT","VALID","CLEAR","CLEAR",facts.allocated(),"[]","{}",java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
-        assertEquals("PAYABLE",bank.queryForObject("SELECT payout_status FROM bank_settlement_db.payout_checks WHERE seller_settlement_item_id=?",String.class,id));
-        assertEquals(new java.math.BigDecimal("0"),bank.queryForObject("SELECT reserved_amount FROM bank_core_db.core_deposit WHERE deposit_id=?",java.math.BigDecimal.class,deposit));
-        assertEquals(new java.math.BigDecimal("10000"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,source));
-        assertEquals(0,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=?",Integer.class,id));
-        bank.update("UPDATE bank_core_db.core_account SET status='FROZEN' WHERE account_id=?",merchantCore);
-        assertTrue(!payoutCheck.findLocked(id).orElseThrow().recipientValid());
-        bank.update("UPDATE bank_settlement_db.pg_settlement_reconciliations SET status='MISMATCHED' WHERE batch_item_id=?",batchItem);
-        assertTrue(payoutCheck.findLocked(id).orElseThrow().reconciliationMismatch());
-        insert("""
-            INSERT INTO bank_settlement_db.settlement_payout_instruction
-            (seller_settlement_item_id,deposit_id,settlement_account_id,from_account_id,to_account_id,
-             recipient_type,amount,scheduled_at,status,created_at)
-            VALUES (?,?,?,?,?,'MERCHANT',9700,UTC_TIMESTAMP(3),'SCHEDULED',UTC_TIMESTAMP(3))
-            """,id,deposit,merchantAccount,source,merchantCore);
-        assertTrue(payoutCheck.findLocked(id).orElseThrow().duplicate());
+        var instructions=org.mockito.Mockito.spy(new SettlementPayoutInstructionRepository(bank));
+        // 이 테스트가 만든 항목과 지시만 전달한다. 기존 DB의 실제 지급 지시는 호출하지 않는다.
+        org.mockito.Mockito.doAnswer(call -> ((Long)call.getArgument(0))<id?java.util.List.of(id):java.util.List.of())
+            .when(instructions).findPayableAfter(org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.doAnswer(call -> bank.queryForList("SELECT payout_id FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=? AND payout_id>? AND status IN ('SCHEDULED','RESERVED') ORDER BY payout_id LIMIT 100",Long.class,id,call.getArgument(0)))
+            .when(instructions).findPendingAfter(org.mockito.ArgumentMatchers.anyLong());
+        var service=new com.woori.wooriduri.settlement.service.SettlementPayoutDispatchService(
+            instructions,payoutCheck,coreTransfers,bankSource,new tools.jackson.databind.ObjectMapper());
+        var first=service.dispatchPayable();
+        assertEquals(2,first.createdInstructions());assertEquals(2,first.paidInstructions());assertEquals(0,first.failedInstructions());
+        assertEquals(new java.math.BigDecimal("0"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,fixture.source()));
+        assertEquals(new java.math.BigDecimal("9700"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,fixture.merchantCore()));
+        assertEquals(new java.math.BigDecimal("300"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,fixture.platformCore()));
+        assertEquals(2,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=? AND status='PAID' AND reserved_amount=0",Integer.class,id));
+        assertEquals(2,bank.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_transfer t JOIN bank_settlement_db.settlement_payout_instruction i ON i.payout_id=t.payout_id WHERE i.seller_settlement_item_id=? AND t.status='SUCCEEDED'",Integer.class,id));
+        var second=service.dispatchPayable();
+        assertEquals(0,second.createdInstructions());assertEquals(0,second.paidInstructions());
+        assertEquals(2,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=?",Integer.class,id));
     }
 
     private long approvedPayoutItem() {
@@ -635,4 +682,195 @@ class SettlementRequestContractIntegrationTest {
         bank.update(sql, arguments);
         return bank.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 신규·예약·실패 재시도 지급에서 원천 금액·버전·승인 스냅샷·명세 변경을 차단하고 자금 보존을 검증합니다.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "ORDER_AMOUNT,SCHEDULED", "ORDER_REVISION,SCHEDULED", "PAYMENT_REVISION,SCHEDULED",
+        "APPROVAL_SNAPSHOT,SCHEDULED", "MISSING_SNAPSHOT,SCHEDULED", "STATEMENT_AMOUNT,SCHEDULED",
+        "STATEMENT_FEE,SCHEDULED", "ORDER_AMOUNT,RESERVED", "PAYMENT_REVISION,RESERVED",
+        "ORDER_AMOUNT,FAILED", "PAYMENT_REVISION,FAILED"
+    })
+    void blocksChangedEvidenceImmediatelyBeforeTransfer(String change,String phase) {
+        var fixture=matchedPayoutFixture();
+        var facts=payoutCheck.findLocked(fixture.id()).orElseThrow();
+        payoutCheck.save(facts,"PAYABLE","SUFFICIENT","VALID","CLEAR","CLEAR",facts.allocated(),"[]","{}",java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
+        assertEquals(2,new SettlementPayoutInstructionRepository(bank).insertInstructions(fixture.id()));
+        long payout=bank.queryForObject("SELECT MIN(payout_id) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=?",Long.class,fixture.id());
+        if ("RESERVED".equals(phase)) {
+            new com.woori.wooriduri.corebank.service.CorePayoutReservationService(
+                new com.woori.wooriduri.corebank.repository.CorePayoutReservationRepository(bank),
+                new com.woori.wooriduri.corebank.repository.CorePayoutValidationRepository(bank),
+                new com.woori.wooriduri.corebank.repository.CoreDepositRepository(bank),
+                new com.woori.wooriduri.corebank.service.CorePayoutValidationService(
+                    new com.woori.wooriduri.corebank.repository.CorePayoutValidationRepository(bank),
+                    new com.woori.wooriduri.corebank.repository.CoreDepositAllocationRepository(bank))).reserve(payout);
+        }
+        if ("FAILED".equals(phase)) bank.update("""
+            INSERT INTO bank_core_db.core_transfer
+            (payout_id,deposit_id,from_account_id,to_account_id,amount,payload_hash,status,requested_at)
+            SELECT payout_id,deposit_id,from_account_id,to_account_id,amount,REPEAT('a',64),'FAILED',UTC_TIMESTAMP(3)
+            FROM bank_settlement_db.settlement_payout_instruction WHERE payout_id=?
+            """,payout);
+        switch (change) {
+            case "ORDER_AMOUNT", "ORDER_REVISION" -> bank.update("""
+                UPDATE bank_interface_db.interface_platform_order o
+                JOIN bank_settlement_db.trade_reconciliations tr ON tr.platform_order_id=o.order_record_id
+                SET o.order_amount_krw=o.order_amount_krw+?,o.source_revision=o.source_revision+?
+                WHERE tr.trade_reconciliation_id=?
+                ""","ORDER_AMOUNT".equals(change)?1:0,"ORDER_REVISION".equals(change)?1:0,trade);
+            case "PAYMENT_REVISION" -> bank.update("""
+                UPDATE bank_interface_db.interface_pg_payment p
+                JOIN bank_settlement_db.trade_reconciliations tr ON tr.pg_payment_id=p.payment_record_id
+                SET p.source_revision=p.source_revision+1 WHERE tr.trade_reconciliation_id=?
+                """,trade);
+            case "APPROVAL_SNAPSHOT" -> bank.update("UPDATE bank_settlement_db.seller_settlement_items SET input_snapshot=JSON_SET(input_snapshot,'$.order_revision',2) WHERE seller_settlement_item_id=?",fixture.id());
+            case "MISSING_SNAPSHOT" -> bank.update("UPDATE bank_settlement_db.seller_settlement_items SET input_snapshot=JSON_REMOVE(input_snapshot,'$.payment_revision') WHERE seller_settlement_item_id=?",fixture.id());
+            case "STATEMENT_AMOUNT" -> bank.update("UPDATE bank_interface_db.interface_pg_batch_item SET statement_amount=statement_amount+1 WHERE batch_item_id=?",fixture.batchItem());
+            case "STATEMENT_FEE" -> bank.update("UPDATE bank_interface_db.interface_pg_batch_item SET statement_fee=1 WHERE batch_item_id=?",fixture.batchItem());
+            default -> throw new IllegalArgumentException(change);
+        }
+        var error=org.junit.jupiter.api.Assertions.assertThrows(
+            com.woori.wooriduri.corebank.service.CoreDepositException.class,()-> {
+                if ("FAILED".equals(phase)) coreTransfers.retry("regression","evidence-retry",Long.toString(payout),
+                    new com.woori.wooriduri.corebank.dto.CoreTransferRetryRequest("재검증 테스트","FAILED"));
+                else coreTransfers.execute("regression","evidence-execute",Long.toString(payout));
+            });
+        assertEquals(change.startsWith("STATEMENT")?"PAYMENT_NOT_ALLOCATED":"PAYMENT_BLOCKED",error.code());
+        assertEquals(new java.math.BigDecimal("10000"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,fixture.source()));
+        assertEquals(new java.math.BigDecimal("0"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,fixture.merchantCore()));
+        assertEquals(0,bank.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_ledger_entry WHERE transfer_payout_id=?",Integer.class,payout));
+        assertEquals(new java.math.BigDecimal("0"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,fixture.platformCore()));
+        if ("FAILED".equals(phase)) assertEquals("FAILED",bank.queryForObject("SELECT status FROM bank_core_db.core_transfer WHERE payout_id=?",String.class,payout));
+        assertEquals(phase.equals("RESERVED")?"RESERVED":"SCHEDULED",bank.queryForObject("SELECT status FROM bank_settlement_db.settlement_payout_instruction WHERE payout_id=?",String.class,payout));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 계약이 나중에 승인되면 원천 스냅샷을 보존하며 한 번만 연결하고 자격 심사를 재개합니다.
+     */
+    @Test
+    void reconnectsLateApprovedContractAndResumesEligibilityOnce() {
+        repository.insertPendingItems(platform,request);
+        String before=bank.queryForObject("SELECT input_snapshot->>'$.order_revision' FROM bank_settlement_db.seller_settlement_items WHERE trade_reconciliation_id=?",String.class,trade);
+        var recovery=new com.woori.wooriduri.settlement.service.SettlementRequestService(repository,bankSource);
+        assertEquals(0,recovery.reconnectMissingContracts());
+        long linked=contract(merchant,"APPROVED","LATE");
+        bank.update("UPDATE bank_settlement_db.platform_merchant_contract SET confirm_rule=JSON_OBJECT('trigger_source','PG','event','PAYMENT_APPROVED','days',0) WHERE contract_id=?",linked);
+        assertEquals(1,recovery.reconnectMissingContracts());
+        assertEquals(0,recovery.reconnectMissingContracts());
+        assertEquals(linked,((Number)item().get("contract_id")).longValue());
+        assertEquals("PENDING",item().get("eligibility_status"));
+        assertEquals("PENDING",item().get("calculation_status"));
+        assertNull(item().get("eligibility_reason"));
+        assertEquals(before,bank.queryForObject("SELECT input_snapshot->>'$.order_revision' FROM bank_settlement_db.seller_settlement_items WHERE trade_reconciliation_id=?",String.class,trade));
+        assertEquals("LATE",bank.queryForObject("SELECT input_snapshot->>'$.contract_version' FROM bank_settlement_db.seller_settlement_items WHERE trade_reconciliation_id=?",String.class,trade));
+        assertTrue(bank.queryForObject("SELECT input_snapshot->>'$.contract_recovery.previous_reason' FROM bank_settlement_db.seller_settlement_items WHERE trade_reconciliation_id=?",String.class,trade).startsWith("APPROVED_CONTRACT_NOT_FOUND"));
+        new com.woori.wooriduri.settlement.service.SettlementEligibilityService(eligibility,bankSource).evaluatePending();
+        assertEquals("ELIGIBLE",item().get("eligibility_status"));
+    }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 승인 계약이 중복이면 보류를 유지하고 중복 해소 후 남은 단일 계약만 연결합니다.
+     */
+    @Test
+    void reconnectsOnlyAfterAmbiguousContractsAreResolved() {
+        long first=contract(merchant,"APPROVED","ONE");
+        long second=contract(merchant,"APPROVED","TWO");
+        repository.insertPendingItems(platform,request);
+        var recovery=new com.woori.wooriduri.settlement.service.SettlementRequestService(repository,bankSource);
+        assertEquals(0,recovery.reconnectMissingContracts());
+        assertNull(item().get("contract_id"));
+        bank.update("UPDATE bank_settlement_db.platform_merchant_contract SET status='RETIRED' WHERE contract_id=?",second);
+        assertEquals(1,recovery.reconnectMissingContracts());
+        assertEquals(first,((Number)item().get("contract_id")).longValue());
+    }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 원천 변경·거래 보류·별도 보류 사유·취소된 항목은 계약 복구로 우회하지 않습니다.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"STALE","HELD_ORDER","OTHER_REASON","CANCELED_ITEM","INACTIVE_MERCHANT","INVALID_TEMPLATE"})
+    void doesNotReconnectUnsafeOrUnrelatedHolds(String scenario) {
+        repository.insertPendingItems(platform,request);
+        contract(merchant,"APPROVED","SAFE");
+        switch(scenario) {
+            case "STALE" -> bank.update("UPDATE bank_interface_db.interface_platform_order o JOIN bank_settlement_db.trade_reconciliations tr ON tr.platform_order_id=o.order_record_id SET o.source_revision=o.source_revision+1 WHERE tr.trade_reconciliation_id=?",trade);
+            case "HELD_ORDER" -> bank.update("UPDATE bank_interface_db.interface_platform_order o JOIN bank_settlement_db.trade_reconciliations tr ON tr.platform_order_id=o.order_record_id SET o.hold_status='HELD' WHERE tr.trade_reconciliation_id=?",trade);
+            case "OTHER_REASON" -> bank.update("UPDATE bank_settlement_db.seller_settlement_items SET eligibility_reason='MANUAL_HOLD' WHERE trade_reconciliation_id=?",trade);
+            case "CANCELED_ITEM" -> bank.update("UPDATE bank_settlement_db.seller_settlement_items SET approval_status='CANCELED' WHERE trade_reconciliation_id=?",trade);
+            case "INACTIVE_MERCHANT" -> bank.update("UPDATE bank_settlement_db.merchant SET status='SUSPENDED' WHERE merchant_id=?",merchant);
+            case "INVALID_TEMPLATE" -> bank.update("UPDATE bank_settlement_db.platform_template SET status='DRAFT' WHERE platform_template_id=?",template);
+            default -> throw new IllegalArgumentException(scenario);
+        }
+        assertEquals(0,new com.woori.wooriduri.settlement.service.SettlementRequestService(repository,bankSource).reconnectMissingContracts());
+        assertNull(item().get("contract_id"));
+    }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 이미 선택한 계약은 이후 다른 승인 계약이 생겨도 교체하지 않습니다.
+     */
+    @Test
+    void recoveryDoesNotReplaceAnAlreadyLinkedContract() {
+        long first=contract(merchant,"APPROVED","ORIGINAL");
+        repository.insertPendingItems(platform,request);
+        bank.update("UPDATE bank_settlement_db.platform_merchant_contract SET status='RETIRED' WHERE contract_id=?",first);
+        contract(merchant,"APPROVED","REPLACEMENT");
+        assertEquals(0,new com.woori.wooriduri.settlement.service.SettlementRequestService(repository,bankSource).reconnectMissingContracts());
+        assertEquals(first,((Number)item().get("contract_id")).longValue());
+    }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 백 건을 넘는 계약 미연결 보류 항목을 누락·중복 없이 복구합니다.
+     */
+    @Test
+    void reconnectsMultiplePagesWithoutCreatingDuplicateItems() {
+        addBatchTrades(105);
+        assertEquals(106,repository.insertPendingItems(platform,request));
+        contract(merchant,"APPROVED","PAGES");
+        var recovery=new com.woori.wooriduri.settlement.service.SettlementRequestService(repository,bankSource);
+        assertEquals(106,recovery.reconnectMissingContracts());
+        assertEquals(0,recovery.reconnectMissingContracts());
+        assertEquals(106,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.seller_settlement_items WHERE request_id=? AND contract_id IS NOT NULL",Integer.class,request));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 일일 정산 요청 서비스가 신규 거래가 없어도 기존 계약 미연결 항목을 자동 복구합니다.
+     */
+    @Test
+    void dailyRequestBatchRecoversExistingItemsWithoutNewTrades() {
+        repository.insertPendingItems(platform,request);
+        long linked=contract(merchant,"APPROVED","AUTO-RECOVER");
+        var service=new com.woori.wooriduri.settlement.service.SettlementRequestService(repository,bankSource);
+        assertEquals(0,service.createDailyRequests().items());
+        assertEquals(linked,((Number)item().get("contract_id")).longValue());
+        assertEquals("PENDING",item().get("eligibility_status"));
+    }
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 입점사 미등록으로 보류된 거래도 입점사와 계약 등록 후 올바른 소유자로 연결합니다.
+     */
+    @Test
+    void reconnectsAfterMerchantRegistrationIsResolved() {
+        bank.update("UPDATE bank_settlement_db.merchant SET merchant_code='NOT-YET-REGISTERED' WHERE merchant_id=?",merchant);
+        repository.insertPendingItems(platform,request);
+        assertNull(item().get("merchant_id"));
+        bank.update("UPDATE bank_settlement_db.merchant SET merchant_code='TEST' WHERE merchant_id=?",merchant);
+        long linked=contract(merchant,"APPROVED","REGISTERED");
+        assertEquals(1,new com.woori.wooriduri.settlement.service.SettlementRequestService(repository,bankSource).reconnectMissingContracts());
+        assertEquals(linked,((Number)item().get("contract_id")).longValue());
+        assertEquals(merchant,((Number)item().get("merchant_id")).longValue());
+    }
+
 }

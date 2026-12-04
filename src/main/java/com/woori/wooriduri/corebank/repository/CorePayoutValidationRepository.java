@@ -3,6 +3,11 @@
  * 날짜: 2026-11-30
  * 기능: 은행 DB에 저장된 지급 지시와 지급 직전에 확인할 근거를 읽습니다.
  */
+/**
+ * 담당자: 김다윤
+ * 날짜: 2026-12-04
+ * 기능: 지급 직전 원천 금액·버전과 승인·PG 대사 근거를 재검증하여 변경된 거래의 이체를 차단합니다.
+ */
 package com.woori.wooriduri.corebank.repository;
 
 import java.math.BigDecimal;
@@ -45,6 +50,11 @@ public class CorePayoutValidationRepository {
         return readFacts(payoutId, true);
     }
 
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-04
+     * 기능: 잠긴 최신 거래를 승인·대사 스냅샷 및 명세 금액과 비교해 예약·이체·재시도 조건을 반환합니다.
+     */
     private Optional<PayoutFacts> readFacts(long payoutId, boolean lock) {
         // 금액과 수취 계좌는 저장된 지시에서만 읽는다. 요청자가 바꿀 수 없다.
         // 이체·결제·대사 결과가 아직 없을 수도 있어 LEFT JOIN으로 지급 지시 자체는 남겨 읽는다.
@@ -52,6 +62,7 @@ public class CorePayoutValidationRepository {
             SELECT i.payout_id, i.deposit_id, o.order_record_id, p.payment_record_id, i.from_account_id, i.to_account_id,
                    i.amount, i.reserved_amount AS instruction_reserved, t.status AS transfer_status, i.status AS instruction_status,
                    s.approval_status = 'APPROVED' AND s.approved_at <= UTC_TIMESTAMP(3)
+                       AND s.eligibility_status='ELIGIBLE' AND s.calculation_status='CALCULATED'
                        AND i.amount = CASE i.recipient_type
                            WHEN 'MERCHANT' THEN s.seller_settlement_amount ELSE s.platform_payout_amount END AS approved,
                    i.scheduled_at <= UTC_TIMESTAMP(3) AND s.scheduled_at <= UTC_TIMESTAMP(3)
@@ -60,6 +71,14 @@ public class CorePayoutValidationRepository {
                        AND o.cancel_status IN ('NONE', 'REJECTED') AND o.canceled_amount_krw = 0
                        AND o.currency = 'KRW' AND p.currency = 'KRW'
                        AND p.payment_status = 'APPROVED' AND p.cancel_amount_krw = 0 AND p.pg_fee_krw = 0
+                       AND o.order_amount_krw=p.amount_krw AND p.amount_krw=s.settlement_base_amount
+                       AND s.seller_settlement_amount+s.platform_payout_amount=s.settlement_base_amount
+                       AND s.platform_payout_amount=s.platform_fee_amount
+                       AND s.seller_discount_burden_amount=0 AND s.seller_pg_fee_burden_amount=0
+                       AND o.source_revision=CAST(JSON_UNQUOTE(JSON_EXTRACT(tr.input_snapshot,'$.order_revision')) AS UNSIGNED)
+                       AND p.source_revision=CAST(JSON_UNQUOTE(JSON_EXTRACT(tr.input_snapshot,'$.payment_revision')) AS UNSIGNED)
+                       AND o.source_revision=CAST(JSON_UNQUOTE(JSON_EXTRACT(s.input_snapshot,'$.order_revision')) AS UNSIGNED)
+                       AND p.source_revision=CAST(JSON_UNQUOTE(JSON_EXTRACT(s.input_snapshot,'$.payment_revision')) AS UNSIGNED)
                        AND (rf.refund_id IS NULL OR rf.status = 'REJECTED') AS order_and_payment_clear,
                    f.owner_type = 'FUND' AND f.status = 'ACTIVE' AND i.from_account_id = d.account_id
                        AND i.from_account_id <> i.to_account_id AND a.status = 'ACTIVE'
@@ -74,14 +93,17 @@ public class CorePayoutValidationRepository {
                        END AND platform.status = 'ACTIVE' AND platform.platform_code = o.platform_id AS recipient_valid,
                    d.deposit_status = 'SUCCEEDED' AND d.reconciliation_status = 'MATCHED'
                        AND dr.deposit_status = 'MATCHED' AND dr.core_posted_amount = d.amount
+                       AND dr.verified_bank_deposit_amount=d.amount AND dr.statement_pg_payout_amount=d.amount
                        AND b.currency = 'KRW' AND b.pg_id = d.pg_id AND b.batch_id = d.external_deposit_id
                        AND b.message_id = d.manifest_message_id AND b.declared_amount = d.amount AS deposit_matched,
-                   p.deposit_id = d.deposit_id AND p.allocated_amount IS NOT NULL
+                   p.deposit_id = d.deposit_id AND p.allocated_amount=p.amount_krw
                        AND p.pg_id = d.pg_id AND p.pg_id = o.pg_id AND p.payment_id = o.pg_payment_id
                        AND p.platform_id = o.platform_id AND p.order_id = o.order_id
                        AND b.platform_code = p.platform_id AND b.mid = p.pg_merchant_id
                        AND pr.payment_record_id = p.payment_record_id AND pr.status = 'MATCHED'
-                       AND pr.statement_pg_settlement_amount = p.allocated_amount AS payment_linked,
+                       AND pr.statement_pg_settlement_amount = p.allocated_amount
+                       AND bi.statement_amount=p.allocated_amount AND pr.calculated_pg_expected_amount=p.allocated_amount
+                       AND bi.statement_fee=0 AND pr.calculated_pg_fee_amount=0 AND pr.statement_pg_fee_amount=0 AS payment_linked,
                    d.amount - d.reserved_amount - d.paid_amount - d.returned_amount AS deposit_available,
                    f.balance - f.held_balance AS account_available,
                    d.reserved_amount AS deposit_reserved, f.held_balance AS account_held
