@@ -1387,6 +1387,7 @@ class CorePayoutValidationTest {
     @Test
     void postsRealDepositThenPaysAfterReconciliation() {
         Fixture f = prepare(true);
+        try {
         assertPostedAndPending(f);
         // 팀 정산계가 대사를 끝내고 승인한 상태를 테스트 DB에 준비한다.
         makeReady(f);
@@ -1397,11 +1398,15 @@ class CorePayoutValidationTest {
         assertRefundBlocked("REFUND_ALREADY_PAID", r, "integration-paid");
         assertEquals(0, countRefunds(r));
         assertCompletedTransfer(f);
+        } finally {
+            cleanExternalRefundFixtures(null, f);
+        }
     }
 
     @Test
     void postsRealDepositThenReturnsBeforePayout() {
         Fixture f = prepare(true);
+        try {
         assertPostedAndPending(f);
         makeReady(f);
         reservation.reserve(f.payout());
@@ -1409,6 +1414,9 @@ class CorePayoutValidationTest {
         var r = prepareRefund(f);
         refund.execute("test-settlement", "integration-return", Long.toString(r.id()));
         assertReturned(f, r, "0");
+        } finally {
+            cleanExternalRefundFixtures(null, f);
+        }
     }
 
     private void assertPostedAndPending(Fixture f) {
@@ -1427,6 +1435,9 @@ class CorePayoutValidationTest {
     @Test
     void separatesExternalCancellationBankReturnAndCustomerRefund() throws Exception {
         Fixture paid = prepare();
+        Fixture waiting = null;
+        Long returnAccount = null;
+        try {
         makeReady(paid);
         transfer.execute("test-settlement", "external-paid-" + paid.payout(), Long.toString(paid.payout()));
         var paidFields = externalRefundFields(paid);
@@ -1438,7 +1449,7 @@ class CorePayoutValidationTest {
             """, String.class, paid.payment()));
         assertCompletedTransfer(paid);
 
-        Fixture waiting = prepare();
+        waiting = prepare();
         makeReady(waiting);
         String testPg = "TEST-REFUND-" + UUID.randomUUID();
         jdbc.update("UPDATE bank_core_db.core_deposit SET pg_id = ? WHERE deposit_id = ?", testPg, waiting.deposit());
@@ -1459,6 +1470,7 @@ class CorePayoutValidationTest {
 
         // 정산계 승인과 PG 반환 계좌 설정은 팀 연동 전이므로 테스트에서 준비한다.
         long account = addAccount("SIM-" + UUID.randomUUID(), "PG_RETURN", 0);
+        returnAccount = account;
         jdbc.update("UPDATE bank_core_db.core_account SET owner_ref = ? WHERE account_id = ?", testPg, account);
         jdbc.update("UPDATE bank_settlement_db.settlement_refund SET status = 'APPROVED' WHERE refund_id = ?", refundId);
         refund.execute("test-settlement", "external-return-" + refundId, Long.toString(refundId));
@@ -1485,12 +1497,16 @@ class CorePayoutValidationTest {
         assertEquals(2, jdbc.queryForObject("""
             SELECT COUNT(*) FROM bank_core_db.core_ledger_entry WHERE refund_id = ?
             """, Integer.class, refundId));
+        } finally {
+            cleanExternalRefundFixtures(returnAccount, paid, waiting);
+        }
     }
 
     /** PG 미송금 확정과 정산계 승인이 있어야 반환 원장 없이 환불을 완료한다. */
     @Test
     void completesUnremittedRefundOnlyWithExclusionAndApproval() throws Exception {
         Fixture f = prepare();
+        try {
         // 기존 지급 테스트용 결제에서 입금 귀속을 떼어 미송금 결제를 준비한다.
         jdbc.update("""
             UPDATE bank_interface_db.interface_pg_payment SET deposit_id = NULL, allocated_amount = NULL
@@ -1518,6 +1534,9 @@ class CorePayoutValidationTest {
         assertEquals(0, jdbc.queryForObject("""
             SELECT COUNT(*) FROM bank_core_db.core_ledger_entry WHERE refund_id = ?
             """, Integer.class, id));
+        } finally {
+            cleanExternalRefundFixtures(null, f);
+        }
     }
 
     private String externalRefundStatus(long id) {
@@ -1684,6 +1703,54 @@ class CorePayoutValidationTest {
             jdbc.update("DELETE FROM bank_core_db.core_account WHERE account_id = ?", r.recipient());
         });
         cleanCommittedFixture(f);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 외부 환불 수집기·입금 서비스가 자체 트랜잭션으로 커밋해 테스트 롤백으로 지워지지 않는 가상 자료(업종·플랫폼·입점사·계좌·입금·송금·환불·전문)를 직접 제거합니다.
+     */
+    private void cleanExternalRefundFixtures(Long returnAccount, Fixture... fixtures) {
+        // 남은 테스트 트랜잭션을 먼저 롤백해 잠금을 풀고, 이미 커밋된 행만 따로 지운다.
+        if (TestTransaction.isActive()) {
+            TestTransaction.flagForRollback();
+            TestTransaction.end();
+        }
+        for (Fixture f : fixtures) {
+            if (f == null) continue;
+            // 주문 행이 롤백됐을 수도 있어 목록으로 조회한다.
+            String order = jdbc.queryForList("""
+                SELECT order_id FROM bank_interface_db.interface_platform_order WHERE order_record_id = ?
+                """, String.class, f.order()).stream().findFirst().orElse("-");
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                for (Long refundId : jdbc.queryForList("""
+                    SELECT refund_id FROM bank_settlement_db.settlement_refund WHERE payment_record_id = ?
+                    """, Long.class, f.payment())) {
+                    jdbc.update("DELETE FROM bank_core_db.core_refund_request WHERE refund_id = ?", refundId);
+                    jdbc.update("DELETE FROM bank_core_db.core_ledger_entry WHERE refund_id = ?", refundId);
+                    jdbc.update("DELETE FROM bank_core_db.core_refund WHERE refund_id = ?", refundId);
+                    // 이 환불의 회신 전문만 지운다(다른 자료의 같은 번호 접두어 전문은 건드리지 않음).
+                    jdbc.update("""
+                        DELETE FROM bank_interface_db.interface_message
+                        WHERE direction = 'OUT' AND message_type LIKE '%REFUND%' AND external_id LIKE ?
+                        """, refundId + ":%");
+                }
+                jdbc.update("DELETE FROM bank_settlement_db.settlement_refund WHERE payment_record_id = ?", f.payment());
+                // 실제 입금 서비스로 반영한 입금의 원장·요청 기록을 지운다(입금 자체는 cleanCommittedFixture가 지움).
+                jdbc.update("DELETE FROM bank_core_db.core_ledger_entry WHERE deposit_id = ?", f.deposit());
+                jdbc.update("DELETE FROM bank_core_db.core_deposit_request WHERE deposit_id = ?", f.deposit());
+                // 수집기·회신이 만든 환불 전문만 지운다. 준비 단계 전문은 cleanCommittedFixture가 외래키 순서대로 지운다.
+                jdbc.update("""
+                    DELETE FROM bank_interface_db.interface_message
+                    WHERE message_type LIKE '%REFUND%' AND message_id <> ?
+                      AND (external_id = ? OR external_id LIKE ? OR peer_id = ?)
+                    """, f.message(), order, order + "-%", order);
+            });
+            cleanCommittedFixture(f);
+        }
+        if (returnAccount != null)
+            new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                jdbc.update("DELETE FROM bank_core_db.core_account WHERE account_id = ?", returnAccount));
     }
 
     private MockHttpServletRequestBuilder transferRequest(String key, String body) {
