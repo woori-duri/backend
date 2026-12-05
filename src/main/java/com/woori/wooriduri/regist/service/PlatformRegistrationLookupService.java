@@ -37,7 +37,8 @@ public class PlatformRegistrationLookupService {
                 "JOIN bank_settlement_db.platform p ON p.platform_id = t.platform_id " +
                 "JOIN bank_settlement_db.industry i ON i.industry_id = p.industry_id " +
                 "JOIN bank_settlement_db.industry_template b ON b.template_id = t.industry_template_id " +
-                "WHERE t.status <> 'DRAFT' " +
+                // 담당자: 최종관 / 날짜: 2026-12-05 / 기능: 삭제(DELETED)된 플랫폼 템플릿은 목록에서 뺍니다.
+                "WHERE t.status NOT IN ('DRAFT', 'DELETED') " +
                 "ORDER BY t.platform_template_id DESC");
     }
 
@@ -137,6 +138,11 @@ public class PlatformRegistrationLookupService {
      * 날짜: 2026-12-02
      * 기능: 승인담당자가 승인된 플랫폼 템플릿을 DB에서 삭제하고 연결 계약을 보존합니다.
      */
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 행을 지우지 않고 DELETED 상태로 바꿔 기록을 남기고, 연결 계약은 기존처럼 템플릿 연결만 풉니다.
+     */
     @Transactional
     public void deleteApprovedTemplate(long id, Map<String, Object> body) {
         Object reviewer = body.get("reviewer_id");
@@ -157,7 +163,7 @@ public class PlatformRegistrationLookupService {
                         "WHERE platform_id = ? AND platform_template_id = ?",
                 platformId, id);
         int count = bankJdbc.update(
-                "DELETE FROM bank_settlement_db.platform_template " +
+                "UPDATE bank_settlement_db.platform_template SET status = 'DELETED' " +
                         "WHERE platform_template_id = ? AND status = 'APPROVED'",
                 id);
         if (count == 0) {

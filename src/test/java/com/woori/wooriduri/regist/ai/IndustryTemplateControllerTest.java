@@ -62,4 +62,19 @@ class IndustryTemplateControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APPROVED"));
     }
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 업무 거절(409)이 500 "초안 생성 실패"로 바뀌지 않고 정한 상태·문구 그대로 응답되는지 확인합니다.
+     */
+    @Test void keepsBusinessRejectionStatusAndMessage() throws Exception {
+        doThrow(new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.CONFLICT, "이 업종 템플릿을 쓰는 플랫폼 템플릿이 1개 있어 삭제할 수 없습니다."))
+                .when(updates).deleteRegistered(218, 2L);
+        mvc.perform(delete("/api/v1/industry-templates/218")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"reviewer_id\":2}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CONFLICT"))
+                .andExpect(jsonPath("$.message").value("이 업종 템플릿을 쓰는 플랫폼 템플릿이 1개 있어 삭제할 수 없습니다."));
+    }
 }

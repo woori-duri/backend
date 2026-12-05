@@ -224,6 +224,8 @@ CREATE TABLE `bank_settlement_db`.`law` (
   UNIQUE KEY `uk_law_01` (category,law_type,law_name,provision,version_label)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
+-- 담당자: 최종관 / 날짜: 2026-12-05
+-- 기능: 업종 템플릿 삭제를 행 삭제 대신 DELETED 상태 변경으로 남기도록 상태 값에 DELETED를 추가합니다.
 CREATE TABLE `bank_settlement_db`.`industry_template` (
   `template_id` BIGINT NOT NULL AUTO_INCREMENT,
   `industry_id` BIGINT NOT NULL,
@@ -241,7 +243,7 @@ CREATE TABLE `bank_settlement_db`.`industry_template` (
   `law_refs` JSON NOT NULL,
   PRIMARY KEY (`template_id`),
   UNIQUE KEY `uk_industry_template_01` (industry_id,version),
-  CONSTRAINT `chk_industry_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED')),
+  CONSTRAINT `chk_industry_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED','DELETED')),
   CONSTRAINT `chk_industry_template_02` CHECK (status <> 'APPROVED' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
   CONSTRAINT `chk_industry_template_03` CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
@@ -277,6 +279,8 @@ CREATE TABLE `bank_settlement_db`.`platform` (
   CONSTRAINT `chk_platform_01` CHECK (status IN ('DRAFT','ACTIVE','SUSPENDED'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
+-- 담당자: 최종관 / 날짜: 2026-12-05
+-- 기능: 플랫폼 템플릿 삭제를 행 삭제 대신 DELETED 상태 변경으로 남기도록 상태 값에 DELETED를 추가합니다.
 CREATE TABLE `bank_settlement_db`.`platform_template` (
   `platform_template_id` BIGINT NOT NULL AUTO_INCREMENT,
   `platform_id` BIGINT NOT NULL,
@@ -293,7 +297,7 @@ CREATE TABLE `bank_settlement_db`.`platform_template` (
   PRIMARY KEY (`platform_template_id`),
   UNIQUE KEY `uk_platform_template_01` (platform_id,version),
   UNIQUE KEY `uk_platform_template_02` (platform_id,platform_template_id),
-  CONSTRAINT `chk_platform_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED')),
+  CONSTRAINT `chk_platform_template_01` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED','DELETED')),
   CONSTRAINT `chk_platform_template_02` CHECK (status <> 'APPROVED' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
   CONSTRAINT `chk_platform_template_03` CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;

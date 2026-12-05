@@ -232,6 +232,11 @@ public class IndustryTemplateDraftUpdateService {
      * 날짜: 2026-12-01
      * 기능: 승인 담당자가 등록된 업종 템플릿을 DB에서 삭제합니다.
      */
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 행을 지우지 않고 DELETED 상태로 바꿔 기록을 남기며, 쓰는 플랫폼 템플릿이 있으면 이유를 알려 주고 막습니다.
+     */
     @Transactional
     public void deleteRegistered(long templateId, Long reviewerId) {
         if (reviewerId == null || reviewerId <= 0)
@@ -240,8 +245,13 @@ public class IndustryTemplateDraftUpdateService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "템플릿을 찾을 수 없습니다."));
         if (!"APPROVED".equals(template.getStatus()))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "승인된 템플릿만 삭제할 수 있습니다.");
-        templates.delete(template);
-        templates.flush();
+        long inUse = templates.countPlatformTemplatesUsing(templateId);
+        if (inUse > 0)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "이 업종 템플릿을 쓰는 플랫폼 템플릿이 " + inUse + "개 있어 삭제할 수 없습니다.");
+        // 승인자·승인일은 그대로 두어 "누가 승인했던 템플릿인지" 기록을 보존합니다.
+        template.setStatus("DELETED");
+        templates.saveAndFlush(template);
     }
 
     /**

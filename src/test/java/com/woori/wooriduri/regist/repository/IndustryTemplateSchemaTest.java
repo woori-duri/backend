@@ -3,6 +3,11 @@
  * 날짜: 2026-11-26
  * 기능: 등록 기능의 IndustryTemplateSchemaTest 시나리오를 검증합니다.
  */
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-05
+ * 기능: 환불 정책(refund_policy)이 비워도 되는 칸으로 바뀐 현재 스키마에 맞춰 필수 JSON 칸 수를 6개로 고치고, 그 칸이 비워도 되는지와 두 템플릿 상태 규칙이 DELETED를 허용하는지 확인합니다.
+ */
 package com.woori.wooriduri.regist.repository;
 
 import org.junit.jupiter.api.Test;
@@ -20,10 +25,19 @@ class IndustryTemplateSchemaTest {
                 SELECT COUNT(*) FROM information_schema.columns
                 WHERE table_schema=DATABASE() AND table_name='industry_template'
                 """, Integer.class));
-        assertEquals(7, jdbc.queryForObject("""
+        assertEquals(6, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                 AND table_name='industry_template' AND data_type='json' AND is_nullable='NO'
                 """, Integer.class));
+        assertEquals("YES", jdbc.queryForObject("""
+                SELECT is_nullable FROM information_schema.columns WHERE table_schema=DATABASE()
+                AND table_name='industry_template' AND column_name='refund_policy'
+                """, String.class));
+        for (String rule : java.util.List.of("chk_industry_template_01", "chk_platform_template_01"))
+            assertTrue(jdbc.queryForObject("""
+                    SELECT check_clause FROM information_schema.check_constraints
+                    WHERE constraint_schema=DATABASE() AND constraint_name=?
+                    """, String.class, rule).contains("DELETED"), rule + " 규칙이 DELETED를 허용해야 합니다.");
         var unique = jdbc.queryForList("""
                 SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) AS cols
                 FROM information_schema.statistics WHERE table_schema=DATABASE()
