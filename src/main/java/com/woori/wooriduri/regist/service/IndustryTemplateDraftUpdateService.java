@@ -155,6 +155,7 @@ public class IndustryTemplateDraftUpdateService {
                 .map(this::asResponse).toList();
     }
 
+    // 담당자: 최종관 / 날짜: 2026-12-05 / 기능: 비어 있을 수 있는 JSON 칸(refund_policy 등)이 NULL이면 목록 조회 전체가 500으로 실패하던 문제를 고쳐, NULL은 JSON null로 응답합니다.
     private Map<String, Object> asResponse(IndustryTemplate template) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("template_id", template.getTemplateId());
@@ -164,18 +165,18 @@ public class IndustryTemplateDraftUpdateService {
         result.put("approved_by", template.getApprovedBy());
         result.put("approved_at", template.getApprovedAt());
         result.put("rejection_reason", template.getRejectionReason());
-        result.put("recipients", mapper.readTree(template.getRecipients()));
-        result.put("fee_policy", mapper.readTree(template.getFeePolicy()));
-        result.put("confirm_rule", mapper.readTree(template.getConfirmRule()));
-        result.put("settlement_cycle", mapper.readTree(template.getSettlementCycle()));
-        result.put("refund_policy", mapper.readTree(template.getRefundPolicy()));
-        result.put("custom_fields", mapper.readTree(template.getCustomFields()));
-        result.put("law_refs", mapper.readTree(template.getLawRefs()));
+        result.put("recipients", json(template.getRecipients()));
+        result.put("fee_policy", json(template.getFeePolicy()));
+        result.put("confirm_rule", json(template.getConfirmRule()));
+        result.put("settlement_cycle", json(template.getSettlementCycle()));
+        result.put("refund_policy", json(template.getRefundPolicy()));
+        result.put("custom_fields", json(template.getCustomFields()));
+        result.put("law_refs", json(template.getLawRefs()));
         industries.findById(template.getIndustryId()).ifPresent(industry -> result.put("industry", Map.of(
                 "industry_id", industry.getIndustryId(), "industry_code", industry.getIndustryCode(),
                 "industry_name", industry.getIndustryName(), "is_active", industry.getIsActive())));
         var citedIds = new java.util.LinkedHashSet<Long>();
-        for (var ref : mapper.readTree(template.getLawRefs()))
+        for (var ref : json(template.getLawRefs()))
             if (ref.path("law_id").canConvertToLong()) citedIds.add(ref.path("law_id").longValue());
         result.put("laws", laws.findAllById(citedIds).stream().map(law -> {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -187,6 +188,11 @@ public class IndustryTemplateDraftUpdateService {
             return item;
         }).toList());
         return result;
+    }
+
+    // 담당자: 최종관 / 날짜: 2026-12-05 / 기능: DB의 JSON 문자열을 읽고, NULL이면 예외 대신 JSON null을 돌려줍니다.
+    private tools.jackson.databind.JsonNode json(String value) {
+        return value == null ? tools.jackson.databind.node.NullNode.getInstance() : mapper.readTree(value);
     }
 
     @Transactional(readOnly = true)
