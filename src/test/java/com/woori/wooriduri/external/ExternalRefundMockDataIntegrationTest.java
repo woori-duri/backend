@@ -175,6 +175,8 @@ class ExternalRefundMockDataIntegrationTest {
         insertAccountLookupEvents(c, wrong, "WRONG");
         assertEquals(1, batches.collect().rejected());
         assertEquals(1, remittances.collect().rejected());
+        // 입금하지 못한 송금은 다음 수집에서 다시 시도한다.
+        assertEquals(1, remittances.collect().rejected());
         assertEquals(0L, bank.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_deposit", Long.class));
 
         // 테스트 전용 잘못된 전문을 지우고 원천 등록을 복구한 다음 정상 전문을 넣는다.
@@ -185,8 +187,9 @@ class ExternalRefundMockDataIntegrationTest {
         insertAccountLookupEvents(c, account, "VALID");
         assertEquals(1, batches.collect().applied());
         assertEquals(1, remittances.collect().accepted());
-        batches.collect();
-        remittances.collect();
+        // 이미 처리한 명세와 송금은 다시 처리하지 않는다.
+        assertEquals(0, batches.collect().applied());
+        assertEquals(0, remittances.collect().accepted());
 
         assertEquals(1L, bank.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_deposit", Long.class));
         assertEquals(c.amount(), bank.queryForObject("""

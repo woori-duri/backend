@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: 은행 DB에 저장된 지급 지시와 지급 직전에 확인할 근거를 읽습니다.
+ * 날짜: 2026-12-04
+ * 기능: 은행 DB에 저장된 지급 지시와 지급 직전에 확인할 근거를 읽고 지정한 날짜 이후의 지급을 막습니다.
  */
 /**
  * 담당자: 김다윤
@@ -11,7 +11,9 @@
 package com.woori.wooriduri.corebank.repository;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -19,6 +21,8 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class CorePayoutValidationRepository {
     private final JdbcTemplate bankJdbc;
+    /** 정산계가 호출하는 지급에도 적용되도록 실행 중인 스레드에 둔다. 없으면 실제 시각으로 검사한다. */
+    private final ThreadLocal<LocalDateTime> payoutAsOf = new ThreadLocal<>();
 
     public CorePayoutValidationRepository(@Qualifier("bankJdbcTemplate") JdbcTemplate bankJdbc) {
         this.bankJdbc = bankJdbc;
@@ -31,6 +35,20 @@ public class CorePayoutValidationRepository {
         boolean approved, boolean due, boolean orderAndPaymentClear, boolean recipientValid,
         boolean depositMatched, boolean paymentLinked, BigDecimal depositAvailable, BigDecimal accountAvailable, BigDecimal depositReserved, BigDecimal accountHeld
     ) {}
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-04
+     * 기능: 작업 중에만 지정한 UTC 시각으로 지급 예정일을 검사하고 끝나면 실제 시각으로 되돌립니다.
+     */
+    public <T> T withPayoutAsOf(LocalDateTime asOf, Supplier<T> action) {
+        payoutAsOf.set(asOf);
+        try {
+            return action.get();
+        } finally {
+            payoutAsOf.remove();
+        }
+    }
 
     /**
      * 담당자: 최종관
@@ -57,6 +75,7 @@ public class CorePayoutValidationRepository {
      */
     private Optional<PayoutFacts> readFacts(long payoutId, boolean lock) {
         // 금액과 수취 계좌는 저장된 지시에서만 읽는다. 요청자가 바꿀 수 없다.
+        LocalDateTime asOf = payoutAsOf.get();
         // 이체·결제·대사 결과가 아직 없을 수도 있어 LEFT JOIN으로 지급 지시 자체는 남겨 읽는다.
         return bankJdbc.query("""
             SELECT i.payout_id, i.deposit_id, o.order_record_id, p.payment_record_id, i.from_account_id, i.to_account_id,
@@ -65,8 +84,8 @@ public class CorePayoutValidationRepository {
                        AND s.eligibility_status='ELIGIBLE' AND s.calculation_status='CALCULATED'
                        AND i.amount = CASE i.recipient_type
                            WHEN 'MERCHANT' THEN s.seller_settlement_amount ELSE s.platform_payout_amount END AS approved,
-                   i.scheduled_at <= UTC_TIMESTAMP(3) AND s.scheduled_at <= UTC_TIMESTAMP(3)
-                       AND s.scheduled_payout_date <= DATE(TIMESTAMPADD(HOUR, 9, UTC_TIMESTAMP(3))) AS due,
+                   i.scheduled_at <= COALESCE(?, UTC_TIMESTAMP(3)) AND s.scheduled_at <= COALESCE(?, UTC_TIMESTAMP(3))
+                       AND s.scheduled_payout_date <= DATE(TIMESTAMPADD(HOUR, 9, COALESCE(?, UTC_TIMESTAMP(3)))) AS due,
                    tr.trade_status = 'MATCHED' AND o.order_status = 'COMPLETED' AND o.hold_status = 'CLEAR'
                        AND o.cancel_status IN ('NONE', 'REJECTED') AND o.canceled_amount_krw = 0
                        AND o.currency = 'KRW' AND p.currency = 'KRW'
@@ -134,6 +153,6 @@ public class CorePayoutValidationRepository {
                 row.getBoolean("approved"), row.getBoolean("due"), row.getBoolean("order_and_payment_clear"),
                 row.getBoolean("recipient_valid"), row.getBoolean("deposit_matched"), row.getBoolean("payment_linked"),
                 row.getBigDecimal("deposit_available"), row.getBigDecimal("account_available"),
-                row.getBigDecimal("deposit_reserved"), row.getBigDecimal("account_held")), payoutId).stream().findFirst();
+                row.getBigDecimal("deposit_reserved"), row.getBigDecimal("account_held")), asOf, asOf, asOf, payoutId).stream().findFirst();
     }
 }

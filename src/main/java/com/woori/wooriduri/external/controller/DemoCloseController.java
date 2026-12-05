@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-03
- * 기능: 시연 화면의 단계별 버튼이 PG 마감과 대외계 수집을 날짜 순서대로 즉시 실행하도록 받고 진행 상태와 날짜별 입금을 돌려줍니다.
+ * 날짜: 2026-12-04
+ * 기능: 시연 화면의 단계별 버튼이 PG 마감, 대외계 수집, 정산, 지급을 날짜 순서대로 즉시 실행하도록 받고 진행 상태와 날짜별 입금을 돌려줍니다.
  */
 package com.woori.wooriduri.external.controller;
 
@@ -10,8 +10,11 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 
+import com.woori.wooriduri.external.dto.DemoDayRequest;
 import com.woori.wooriduri.external.dto.DemoDepositResponse;
+import com.woori.wooriduri.external.dto.DemoPayoutResponse;
 import com.woori.wooriduri.external.dto.DemoProgressResponse;
+import com.woori.wooriduri.external.dto.DemoSettleResponse;
 import com.woori.wooriduri.external.dto.DemoStartRequest;
 import com.woori.wooriduri.external.dto.ExternalCollectRequest;
 import com.woori.wooriduri.external.dto.ExternalCollectResponse;
@@ -23,6 +26,7 @@ import com.woori.wooriduri.external.service.DemoDepositService;
 import com.woori.wooriduri.external.service.DemoFlowService;
 import com.woori.wooriduri.external.service.DemoFlowService.Step;
 import com.woori.wooriduri.external.service.DemoRuleException;
+import com.woori.wooriduri.external.service.DemoSettlementService;
 import com.woori.wooriduri.external.service.ExternalDailyImportService;
 import com.woori.wooriduri.external.service.ExternalJobBusyException;
 import com.woori.wooriduri.external.service.MockPgSettlementService;
@@ -39,7 +43,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 심사 시연에서 마감 시각을 기다리지 않도록 스케줄과 같은 서비스 메서드를 버튼으로 호출한다.
- * 정산계 정산 버튼은 정산계 API가 맡는다.
  */
 @RestController
 @RequestMapping("/api/demo")
@@ -50,13 +53,15 @@ public class DemoCloseController {
     private final ExternalDailyImportService daily;
     private final DemoFlowService flow;
     private final DemoDepositService deposits;
+    private final DemoSettlementService settlement;
 
     public DemoCloseController(MockPgSettlementService mockPg, ExternalDailyImportService daily, DemoFlowService flow,
-            DemoDepositService deposits) {
+            DemoDepositService deposits, DemoSettlementService settlement) {
         this.mockPg = mockPg;
         this.daily = daily;
         this.flow = flow;
         this.deposits = deposits;
+        this.settlement = settlement;
     }
 
     /** 화면은 새로고침해도 이 응답으로 완료 표시와 다음에 켤 버튼을 정한다. */
@@ -109,10 +114,30 @@ public class DemoCloseController {
     public ExternalCollectResponse collect(@RequestBody(required = false) ExternalCollectRequest request) {
         LocalDateTime asOf = request == null || request.asOf() == null
             ? LocalDateTime.now(BUSINESS_ZONE).withNano(0) : request.asOf();
-        // 하루치 수집은 다음 날 00:00 기준이다. 다른 시각은 시연 모드에서 순서 오류로 거절된다.
+        // 하루치 수집은 다음 날 00:00 기준이다. 다른 시각은 순서 오류로 거절된다.
         LocalDate day = asOf.toLocalTime().equals(LocalTime.MIDNIGHT) ? asOf.toLocalDate().minusDays(1) : null;
         return flow.run(day, Step.COLLECT, () -> daily.collect(asOf),
             collected -> collected.steps().stream().allMatch(step -> "OK".equals(step.status())));
+    }
+
+    /** 금액 계산과 자동 승인까지만 한다. 송금은 지급 버튼에서 한다. */
+    @PostMapping("/settle")
+    public DemoSettleResponse settle(@RequestBody DemoDayRequest request) {
+        LocalDate date = requireDate(request);
+        return flow.run(date, Step.SETTLE, () -> settlement.settle(date), settled -> true);
+    }
+
+    @PostMapping("/payout")
+    public DemoPayoutResponse payout(@RequestBody DemoDayRequest request) {
+        LocalDate date = requireDate(request);
+        return flow.run(date, Step.PAYOUT, () -> settlement.pay(date), paid -> true);
+    }
+
+    private static LocalDate requireDate(DemoDayRequest request) {
+        if (request == null || request.date() == null) {
+            throw new InvalidDemoRequest("날짜(date)를 입력해 주세요.");
+        }
+        return request.date();
     }
 
     @ExceptionHandler(ExternalJobBusyException.class)

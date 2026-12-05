@@ -1790,8 +1790,8 @@ class CorePayoutValidationTest {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-11-29
-     * 기능: 커밋한 테스트 자료만 외래키의 역순으로 제거합니다.
+     * 날짜: 2026-12-04
+     * 기능: 커밋한 테스트 자료와 전용 업종만 외래키의 역순으로 제거합니다.
      */
     /**
      * 담당자: 김다윤
@@ -1819,6 +1819,8 @@ class CorePayoutValidationTest {
             }
             jdbc.update("DELETE FROM bank_settlement_db.merchant WHERE merchant_id = ?", f.merchant());
             jdbc.update("DELETE FROM bank_settlement_db.platform WHERE platform_id = ?", f.platform());
+            // 이 테스트가 만든 전용 업종만 지운다.
+            jdbc.update("DELETE FROM bank_settlement_db.industry WHERE industry_id = ?", f.industry());
             jdbc.update("DELETE FROM bank_settlement_db.pg_settlement_reconciliations WHERE batch_item_id = ?", f.batchItem());
             jdbc.update("DELETE FROM bank_settlement_db.pg_deposit_reconciliations WHERE batch_record_id = ?", f.batch());
             jdbc.update("DELETE FROM bank_interface_db.interface_pg_batch_item WHERE batch_record_id = ?", f.batch());
@@ -1924,7 +1926,7 @@ class CorePayoutValidationTest {
             """, order, payment);
 
         // 3. 승인 내역을 만들어 지급 지시 금액과 검증된 수취계좌까지 연결한다.
-        long industry = 1L;
+        long industry = insert("INSERT INTO bank_settlement_db.industry (industry_code, industry_name) VALUES (?, '테스트 업종')", code);
         long platform = insert("""
             INSERT INTO bank_settlement_db.platform (platform_code, platform_name, industry_id, status, created_at)
             VALUES (?, '테스트 플랫폼', ?, 'ACTIVE', UTC_TIMESTAMP(3))

@@ -89,7 +89,7 @@ public class ExternalDailyImportService {
             steps.add(step("PG_REMITTANCE", () -> {
                 var result = remittances.collect();
                 return CollectStepResponse.ok("PG_REMITTANCE", (long) result.accepted(),
-                    "계정계 입금 접수(재수집 포함) " + result.accepted() + ", 처리 불가 " + result.rejected());
+                    "계정계 신규 입금 " + result.accepted() + ", 처리 불가 " + result.rejected());
             }));
             // 환불은 원결제·주문과 송금 반영 여부를 참조하므로 거래·송금 수집 뒤에 처리한다.
             steps.add(step("REFUND_REQUEST", () -> { refunds.collectRequests(nowUtc); return CollectStepResponse.ok("REFUND_REQUEST", null, "취소 요청 수집"); }));

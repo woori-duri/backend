@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: 지급 실행·확정 실패 재시도·조회 규칙을 적용합니다.
+ * 날짜: 2026-12-04
+ * 기능: 지급 실행·확정 실패 재시도·조회 규칙과 지급 기준 시각을 적용합니다.
  */
 package com.woori.wooriduri.corebank.service;
 
@@ -11,6 +11,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -38,6 +39,15 @@ public class CoreTransferService {
         this.reservations = reservations;
         this.payouts = payouts;
         this.validation = validation;
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-04
+     * 기능: 작업이 끝날 때까지 지급 예정일을 실제 시각 대신 지정한 UTC 시각으로 검사합니다.
+     */
+    public <T> T withPayoutAsOf(LocalDateTime asOf, Supplier<T> action) {
+        return payouts.withPayoutAsOf(asOf, action);
     }
 
     /**
