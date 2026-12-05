@@ -1,0 +1,13 @@
+# 15초마다 실행 중인 Spring 서버의 메트릭을 수집
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: wooriduri
+    metrics_path: /actuator/prometheus
+
+    static_configs:
+      - targets:
+          - host.docker.internal:8080

@@ -27,3 +27,17 @@ app:
       url: ${PLATFORM_DATASOURCE_URL}
       username: ${PLATFORM_DATASOURCE_USERNAME}
       password: ${PLATFORM_MYSQL_ROOT_PASSWORD}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
