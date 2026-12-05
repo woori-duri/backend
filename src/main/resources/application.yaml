@@ -18,6 +18,8 @@ app:
   auth:
     jwt-secret: ${JWT_SECRET:}
     cookie-secure: ${AUTH_COOKIE_SECURE:false}
+    # 담당자: 최종관 / 날짜: 2026-12-05 / true면 권한 규칙으로 401·403을 응답하고, false면 막혔을 요청을 경고 로그로만 남깁니다.
+    enforce: ${AUTH_ENFORCE:false}
   datasource:
     bank:
       url: ${BANK_DATASOURCE_URL}
