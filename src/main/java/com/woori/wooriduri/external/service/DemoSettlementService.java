@@ -102,10 +102,15 @@ public class DemoSettlementService {
      * 담당자: 최종관
      * 날짜: 2026-12-06
      * 기능: PG 입금을 대사한 뒤 고른 날짜까지 지급 예정일이 된 승인 건만 송금하고, 이어서 환불을 처리합니다.
+     *       토·일은 은행이 송금하지 않으므로 입금 대사만 하고 송금·환불은 다음 영업일 지급으로 넘깁니다.
      */
     public DemoPayoutResponse pay(LocalDate date) {
         LocalDateTime asOf = endOfDay(date);
         funding.reconcilePending();
+        if (isWeekend(date)) {
+            log.info("시연 지급 건너뜀: 날짜 {}는 주말이라 송금·환불을 다음 영업일로 넘깁니다.", date);
+            return new DemoPayoutResponse(date, 0, "0", 0, 0, 0, "0");
+        }
         checks.checkPending(asOf);
         BigDecimal before = transferred();
         var result = transfers.withPayoutAsOf(asOf, () -> dispatch.dispatchPayable(asOf));
@@ -158,6 +163,11 @@ public class DemoSettlementService {
         return bank.queryForObject(
             "SELECT COALESCE(SUM(amount), 0) FROM bank_settlement_db.settlement_refund WHERE status = 'COMPLETED'",
             BigDecimal.class);
+    }
+
+    /** 은행이 송금하지 않는 토·일인지 확인한다. 지급일 계산(SettlementScheduleService)과 같은 기준이다. */
+    static boolean isWeekend(LocalDate date) {
+        return date.getDayOfWeek() == java.time.DayOfWeek.SATURDAY || date.getDayOfWeek() == java.time.DayOfWeek.SUNDAY;
     }
 
     /** 고른 한국 날짜의 마지막 시각을 DB 기준인 UTC로 바꾼다. */
