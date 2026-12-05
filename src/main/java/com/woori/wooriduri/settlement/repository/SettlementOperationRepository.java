@@ -3,6 +3,11 @@
  * 날짜: 2026-12-02
  * 기능: 은행 정산 요청과 판매자 항목의 운영 조회 데이터를 읽습니다.
  */
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-05
+ * 기능: 정산 요청 상태를 항목 상태(지급 완료·보류·진행 중)로 계산해 돌려주도록 바꿨습니다.
+ */
 package com.woori.wooriduri.settlement.repository;
 
 import com.woori.wooriduri.settlement.dto.SettlementItemListResponse;
@@ -28,67 +33,92 @@ public class SettlementOperationRepository {
         this.bank = bank;
     }
 
+    /** 항목 하나가 끝났는지(지급 완료·정산 제외·취소). 지급 지시·점검이 없는 항목도 참/거짓이 되게 <=>를 쓴다. */
+    private static final String ITEM_DONE = """
+        (payout.status <=> 'PAID' OR i.eligibility_status = 'EXCLUDED' OR i.approval_status = 'CANCELED')""";
+    /** 사람이 확인해야 멈춰 있는 항목(보류·계산 차단·지급 점검 보류). 이용 대기·지급일 대기는 저절로 진행되므로 포함하지 않는다. */
+    private static final String ITEM_STUCK = """
+        (i.approval_status = 'HELD' OR i.eligibility_status = 'HELD'
+         OR (i.calculation_status = 'BLOCKED' AND i.eligibility_status <> 'WAITING_USAGE')
+         OR pc.payout_status <=> 'HELD')""";
+    /** 요청 목록 한 줄(요청 상태는 항목 상태로 계산). 바깥 조건은 q.* 로 건다. */
+    private static final String REQUEST_ROWS = """
+        SELECT r.request_id, r.external_request_id, r.received_at, p.platform_name,
+               CASE WHEN COALESCE(a.item_count, 0) = 0 THEN r.status
+                    WHEN a.done_count = a.item_count THEN 'COMPLETED'
+                    WHEN a.done_count + a.stuck_count = a.item_count THEN 'HELD'
+                    ELSE 'PROCESSING' END status,
+               COALESCE(a.item_count, 0) item_count,
+               COALESCE(a.approved_count, 0) approved_count,
+               COALESCE(a.held_count, 0) held_count,
+               COALESCE(a.paid_count, 0) paid_count,
+               COALESCE(a.base_amount, 0) base_amount,
+               COALESCE(a.seller_amount, 0) seller_amount
+        FROM bank_settlement_db.settlement_request r
+        JOIN bank_settlement_db.platform p ON p.platform_id = r.platform_id
+        LEFT JOIN (
+            SELECT i.request_id, COUNT(*) item_count,
+                   SUM(i.approval_status = 'APPROVED') approved_count,
+                   SUM(i.approval_status = 'HELD' OR i.eligibility_status = 'HELD'
+                       OR i.calculation_status = 'BLOCKED') held_count,
+                   SUM(CASE WHEN payout.status = 'PAID' THEN 1 ELSE 0 END) paid_count,
+                   SUM(""" + ITEM_DONE + """
+        ) done_count,
+                   SUM(NOT""" + ITEM_DONE + " AND " + ITEM_STUCK + """
+        ) stuck_count,
+                   SUM(COALESCE(i.settlement_base_amount, 0)) base_amount,
+                   SUM(COALESCE(i.seller_settlement_amount, 0)) seller_amount
+            FROM bank_settlement_db.seller_settlement_items i
+            LEFT JOIN bank_settlement_db.settlement_payout_instruction payout
+              ON payout.seller_settlement_item_id = i.seller_settlement_item_id
+             AND payout.recipient_type = 'MERCHANT'
+            LEFT JOIN bank_settlement_db.payout_checks pc
+              ON pc.seller_settlement_item_id = i.seller_settlement_item_id
+            GROUP BY i.request_id
+        ) a ON a.request_id = r.request_id
+        """;
+
     /**
      * 담당자: 김다윤
      * 날짜: 2026-12-02
      * 기능: 요청별 정산 항목과 판매자 지급 완료 수를 중복 합산 없이 조회합니다.
+     */
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 요청 상태를 저장된 값 대신 항목 상태로 계산합니다. 모든 항목이 끝나면 완료, 끝난 건 외에 사람이 확인할 보류 건만 남으면 보류,
+     *       아직 저절로 진행될 건(지급 대기·이용 대기 등)이 있으면 처리 중이며, 상태 조건도 이 계산값으로 거릅니다.
      */
     public SettlementOperationListResponse findRequests(String platformName, String status,
             LocalDate from, LocalDate to, int page, int size) {
         StringBuilder where = new StringBuilder(" WHERE 1 = 1");
         List<Object> args = new ArrayList<>();
         if (platformName != null) {
-            where.append(" AND LOWER(p.platform_name) LIKE LOWER(?) ESCAPE '!'");
+            where.append(" AND LOWER(q.platform_name) LIKE LOWER(?) ESCAPE '!'");
             args.add("%" + platformName.replace("!", "!!").replace("%", "!%")
                     .replace("_", "!_") + "%");
         }
         if (status != null) {
-            where.append(" AND r.status = ?");
+            where.append(" AND q.status = ?");
             args.add(status);
         }
         if (from != null) {
-            where.append(" AND r.received_at >= ?");
+            where.append(" AND q.received_at >= ?");
             args.add(from.atStartOfDay(KOREA).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime());
         }
         if (to != null) {
-            where.append(" AND r.received_at < ?");
+            where.append(" AND q.received_at < ?");
             args.add(to.plusDays(1).atStartOfDay(KOREA).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime());
         }
-        long total = bank.queryForObject("""
-            SELECT COUNT(*) FROM bank_settlement_db.settlement_request r
-            JOIN bank_settlement_db.platform p ON p.platform_id = r.platform_id
-            """ + where,
+        long total = bank.queryForObject("SELECT COUNT(*) FROM (" + REQUEST_ROWS + ") q" + where,
                 Long.class, args.toArray());
         if ((long) page * size >= total) {
             return new SettlementOperationListResponse(List.of(), page, size, total);
         }
         args.add(size);
         args.add((long) page * size);
-        var rows = bank.query("""
-            SELECT r.request_id, r.external_request_id, r.received_at, r.status,
-                   p.platform_name, COALESCE(a.item_count, 0) item_count,
-                   COALESCE(a.approved_count, 0) approved_count,
-                   COALESCE(a.held_count, 0) held_count,
-                   COALESCE(a.paid_count, 0) paid_count,
-                   COALESCE(a.base_amount, 0) base_amount,
-                   COALESCE(a.seller_amount, 0) seller_amount
-            FROM bank_settlement_db.settlement_request r
-            JOIN bank_settlement_db.platform p ON p.platform_id = r.platform_id
-            LEFT JOIN (
-                SELECT i.request_id, COUNT(*) item_count,
-                       SUM(i.approval_status = 'APPROVED') approved_count,
-                       SUM(i.approval_status = 'HELD' OR i.eligibility_status = 'HELD'
-                           OR i.calculation_status = 'BLOCKED') held_count,
-                       SUM(CASE WHEN payout.status = 'PAID' THEN 1 ELSE 0 END) paid_count,
-                       SUM(COALESCE(i.settlement_base_amount, 0)) base_amount,
-                       SUM(COALESCE(i.seller_settlement_amount, 0)) seller_amount
-                FROM bank_settlement_db.seller_settlement_items i
-                LEFT JOIN bank_settlement_db.settlement_payout_instruction payout
-                  ON payout.seller_settlement_item_id = i.seller_settlement_item_id
-                 AND payout.recipient_type = 'MERCHANT'
-                GROUP BY i.request_id
-            ) a ON a.request_id = r.request_id
-            """ + where + " ORDER BY r.received_at DESC, r.request_id DESC LIMIT ? OFFSET ?",
+        var rows = bank.query("SELECT q.* FROM (" + REQUEST_ROWS + ") q" + where
+            + " ORDER BY q.received_at DESC, q.request_id DESC LIMIT ? OFFSET ?",
             this::mapRequest, args.toArray());
         return new SettlementOperationListResponse(rows, page, size, total);
     }
