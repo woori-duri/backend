@@ -38,8 +38,9 @@ public class AccessPolicy {
             AccessRule.of("GET", "/api/auth/me", AUTHENTICATED),
 
             // 업종 템플릿: 등록 담당자가 작성하고 승인 담당자가 결정합니다.
-            AccessRule.of("GET", TEMPLATE, ROLES, REGISTRAR, APPROVER),
-            AccessRule.of("GET", TEMPLATE + "/{id}/approved", ROLES, REGISTRAR, APPROVER),
+            // 정산 담당자는 지급액 근거(수수료율·지급일 규칙)를 확인하도록 보기만 허용합니다.
+            AccessRule.of("GET", TEMPLATE, ROLES, REGISTRAR, APPROVER, OPERATOR),
+            AccessRule.of("GET", TEMPLATE + "/{id}/approved", ROLES, REGISTRAR, APPROVER, OPERATOR),
             AccessRule.of("POST", TEMPLATE + "/generate", ROLES, REGISTRAR),
             AccessRule.of("POST", TEMPLATE + "/request-review", ROLES, REGISTRAR),
             AccessRule.of("POST", TEMPLATE + "/{id}/request-review", ROLES, REGISTRAR),
@@ -55,7 +56,7 @@ public class AccessPolicy {
             AccessRule.of("GET", REGIST + "/platforms", ROLES, REGISTRAR),
             AccessRule.of("GET", REGIST + "/platforms/{id}/merchants", ROLES, REGISTRAR),
             AccessRule.of("GET", REGIST + "/bank-platforms/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
-            AccessRule.of("GET", REGIST + "/templates", ROLES, REGISTRAR, APPROVER),
+            AccessRule.of("GET", REGIST + "/templates", ROLES, REGISTRAR, APPROVER, OPERATOR),
             AccessRule.of("POST", REGIST + "/templates/request-review", ROLES, REGISTRAR),
             AccessRule.of("PUT", REGIST + "/templates/{id}/decision", ROLES, APPROVER),
             AccessRule.of("PUT", REGIST + "/templates/{id}", ROLES, APPROVER),
@@ -68,9 +69,9 @@ public class AccessPolicy {
             AccessRule.of("POST", "/api/demo/*", ROLES, OPERATOR),
             AccessRule.of("GET", "/api/demo/*", ROLES, OPERATOR),
 
-            // 리포트: 정산 담당이 조회합니다. analytics 기능의 API가 아직 없어 주소를 미리 잡아 둡니다.
-            AccessRule.of("GET", "/api/analytics/**", ROLES, OPERATOR),
-            AccessRule.of("GET", "/api/reports/**", ROLES, OPERATOR),
+            // 리포트: 은행 담당자 3명 모두 조회합니다. analytics 기능의 API가 아직 없어 주소를 미리 잡아 둡니다.
+            AccessRule.of("GET", "/api/analytics/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
+            AccessRule.of("GET", "/api/reports/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
 
             // 계정계: 사람은 조회만, 돈을 움직이는 요청은 내부 시스템만
             AccessRule.of("GET", "/api/core/transfers/by-instruction", ROLES, SETTLEMENT_INTERNAL),

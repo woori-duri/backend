@@ -50,7 +50,12 @@ class AccessPolicyTest {
             "BANK_REGISTRAR,  PUT,    /api/v1/industry-templates/7,                      FORBIDDEN",
             "BANK_REGISTRAR,  PUT,    /api/v1/industry-templates/7/draft,                ALLOW",
             "BANK_APPROVER,   GET,    /api/v1/industry-templates,                        ALLOW",
-            "BANK_OPERATOR,   GET,    /api/v1/industry-templates,                        FORBIDDEN",
+            "BANK_OPERATOR,   GET,    /api/v1/industry-templates,                        ALLOW",
+            "BANK_OPERATOR,   GET,    /api/v1/industry-templates/7/approved,             ALLOW",
+            "BANK_OPERATOR,   GET,    /api/v1/platform-registration/templates,           ALLOW",
+            "BANK_OPERATOR,   POST,   /api/v1/industry-templates/7/approve,              FORBIDDEN",
+            "BANK_OPERATOR,   PUT,    /api/v1/industry-templates/7/draft,                FORBIDDEN",
+            "BANK_OPERATOR,   PUT,    /api/v1/platform-registration/templates/3/decision, FORBIDDEN",
             // 플랫폼 등록
             "BANK_REGISTRAR,  POST,   /api/v1/platform-registration/templates/request-review, ALLOW",
             "BANK_APPROVER,   PUT,    /api/v1/platform-registration/templates/3/decision,     ALLOW",
@@ -62,10 +67,13 @@ class AccessPolicyTest {
             "BANK_APPROVER,   POST,   /api/demo/payout,                                  FORBIDDEN",
             "BANK_OPERATOR,   GET,    /api/settlements/operations/10/items,              ALLOW",
             "BANK_REGISTRAR,  GET,    /api/settlements/operations,                       FORBIDDEN",
-            // 리포트는 정산 담당이 조회
+            // 리포트는 은행 담당자 3명이 조회
             "BANK_OPERATOR,   GET,    /api/analytics/daily-payouts,                      ALLOW",
             "BANK_OPERATOR,   GET,    /api/reports/summary,                              ALLOW",
-            "BANK_REGISTRAR,  GET,    /api/analytics/daily-payouts,                      FORBIDDEN",
+            "BANK_APPROVER,   GET,    /api/analytics/daily-payouts,                      ALLOW",
+            "BANK_APPROVER,   GET,    /api/reports/summary,                              ALLOW",
+            "BANK_REGISTRAR,  GET,    /api/analytics/daily-payouts,                      ALLOW",
+            "MERCHANT,        GET,    /api/analytics/daily-payouts,                      FORBIDDEN",
             "PLATFORM,        GET,    /api/reports/summary,                              FORBIDDEN",
             // 계정계: 사람은 조회만, 송금 실행은 내부 시스템만
             "BANK_OPERATOR,   GET,    /api/core/ledger-entries,                          ALLOW",
