@@ -2384,10 +2384,13 @@ SELECT i.industry_id,s.version,'APPROVED',1,'2026-01-02 00:00:00.000',NULL,
     FROM law l WHERE l.category=i.industry_code)
 FROM industry i
 JOIN (
- SELECT 'AIR' code,'AIR-PAYMENT-V1' version,7.0 rate,'PG' trigger_source,
-        'PAYMENT_APPROVED' event,0 days,3 payout_days,'BUSINESS_DAY' day_basis,'10:00:00' payout_time
+ -- 담당자: 최종관 / 날짜: 2026-12-05
+ -- 기능: 팀 규칙(정산은 무조건 서비스 이용 완료 후)에 맞춰 AIR-PAYMENT-V1·PHM-PAYMENT-V1의 시작 기준을
+ --       결제 승인(PG PAYMENT_APPROVED)에서 탑승 완료·배송 완료(PLATFORM)로 바꿨습니다. 템플릿 이름·요율·지급 주기는 그대로입니다.
+ SELECT 'AIR' code,'AIR-PAYMENT-V1' version,7.0 rate,'PLATFORM' trigger_source,
+        'FLIGHT_COMPLETED' event,0 days,3 payout_days,'BUSINESS_DAY' day_basis,'10:00:00' payout_time
  UNION ALL SELECT 'AIR','AIR-FLIGHT-V1',5.0,'PLATFORM','FLIGHT_COMPLETED',0,3,'CALENDAR_DAY','10:00:00'
- UNION ALL SELECT 'PHM','PHM-PAYMENT-V1',8.0,'PG','PAYMENT_APPROVED',0,2,'CALENDAR_DAY','14:00:00'
+ UNION ALL SELECT 'PHM','PHM-PAYMENT-V1',8.0,'PLATFORM','DELIVERY_COMPLETED',0,2,'CALENDAR_DAY','14:00:00'
  UNION ALL SELECT 'PHM','PHM-ACCEPTED-V1',6.0,'PLATFORM','DELIVERY_COMPLETED',1,5,'BUSINESS_DAY','15:00:00'
 ) s ON s.code=i.industry_code;
 

@@ -51,6 +51,11 @@ class SettlementApprovalServiceTest {
      * 날짜: 2026-12-04
      * 기능: 정상 거래만 승인하고 취소 거래는 보류하며 동시 승인된 항목은 건너뜁니다.
      */
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 정산이 이용 완료 후에만 되도록 바뀐 규칙에 맞춰, 정상 사례 주문을 이용 완료 상태(완료 시각 = 기존 기준 시각)로 바꿨습니다.
+     */
     @Test @SuppressWarnings("unchecked") void approvesOnlyRevalidatedItems() {
         var repository=mock(SettlementApprovalRepository.class);
         var eligibility=mock(SettlementEligibilityRepository.class);
@@ -60,7 +65,7 @@ class SettlementApprovalServiceTest {
         when(repository.findAfter(0)).thenReturn(List.of(1L,2L,3L));
         when(repository.findAfter(3)).thenReturn(List.of());
         var normal=new Facts(1,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","0",
-            "PAID",null,null,now.plusHours(1),"APPROVED",false,false,null);
+            "COMPLETED",null,now.plusHours(1),now.plusHours(1),"APPROVED",false,false,null);
         var canceled=new Facts(2,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","0",
             "CANCELED",null,null,now.minusDays(1),"CANCELED",true,false,null);
         when(eligibility.findAllForApproval(List.of(1L,2L,3L))).thenReturn(List.of(normal,canceled));
