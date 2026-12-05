@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 역할별로 대표 API(권한별 대시보드 포함)의 허용·로그인 필요(401)·권한 없음(403) 판정이 규칙표대로 나오는지 검증합니다.
+ * 기능: 역할별로 대표 API(권한별 대시보드, 플랫폼 입점사 관리·정산 명세 포함)의 허용·로그인 필요(401)·권한 없음(403) 판정이 규칙표대로 나오는지 검증합니다.
  */
 package com.woori.wooriduri.login.security;
 
@@ -94,6 +94,11 @@ class AccessPolicyTest {
             "PLATFORM,        GET,    /api/analytics/dashboard/merchant,                 FORBIDDEN",
             "BANK_OPERATOR,   GET,    /api/analytics/dashboard/platform,                 FORBIDDEN",
             "SUPER_ADMIN,     GET,    /api/analytics/dashboard/merchant,                 ALLOW",
+            // 플랫폼 운영자 입점사 관리·정산 명세
+            "PLATFORM,        GET,    /api/analytics/platform/merchants,                 ALLOW",
+            "PLATFORM,        GET,    /api/analytics/platform/statements/2026-12-01/items, ALLOW",
+            "MERCHANT,        GET,    /api/analytics/platform/statements,                FORBIDDEN",
+            "BANK_OPERATOR,   GET,    /api/analytics/platform/merchants,                 FORBIDDEN",
             // 플랫폼·입점사는 대시보드 말고 쓸 API가 아직 없음
             "PLATFORM,        GET,    /api/v1/industry-templates,                        FORBIDDEN",
             "PLATFORM,        GET,    /api/settlements/operations,                       FORBIDDEN",

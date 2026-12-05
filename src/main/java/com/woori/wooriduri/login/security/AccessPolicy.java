@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: API별 접근 규칙표를 보관하고, 요청자가 그 API를 쓸 수 있는지(허용·로그인 필요·권한 없음) 판정합니다. 권한별 대시보드(정산·템플릿·플랫폼·입점사) 규칙을 포함합니다.
+ * 기능: API별 접근 규칙표를 보관하고, 요청자가 그 API를 쓸 수 있는지(허용·로그인 필요·권한 없음) 판정합니다. 권한별 대시보드(정산·템플릿·플랫폼·입점사)와 플랫폼 운영자 입점사 관리·정산 명세 규칙을 포함합니다.
  */
 package com.woori.wooriduri.login.security;
 
@@ -76,6 +76,8 @@ public class AccessPolicy {
             AccessRule.of("GET", "/api/analytics/dashboard/templates", ROLES, REGISTRAR, APPROVER),
             AccessRule.of("GET", "/api/analytics/dashboard/platform", ROLES, PLATFORM),
             AccessRule.of("GET", "/api/analytics/dashboard/merchant", ROLES, MERCHANT),
+            // 플랫폼 운영자 화면(입점사 관리·정산 명세): 로그인한 플랫폼 것만(서버가 세션으로 거름).
+            AccessRule.of("GET", "/api/analytics/platform/**", ROLES, PLATFORM),
 
             // 리포트: 은행 담당자 3명 모두 조회합니다. analytics 기능의 API가 아직 없어 주소를 미리 잡아 둡니다.
             AccessRule.of("GET", "/api/analytics/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
