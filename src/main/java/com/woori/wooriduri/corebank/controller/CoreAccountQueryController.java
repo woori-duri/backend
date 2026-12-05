@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-26
- * 기능: 계좌 조회 HTTP 요청과 오류 응답을 처리합니다.
+ * 날짜: 2026-12-05
+ * 기능: 계좌 상세·목록 조회 HTTP 요청과 오류 응답을 처리합니다.
  */
 package com.woori.wooriduri.corebank.controller;
 
@@ -10,7 +10,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import com.woori.wooriduri.corebank.dto.CoreAccountListResponse;
 import com.woori.wooriduri.corebank.dto.CoreAccountResponse;
 import com.woori.wooriduri.corebank.service.CoreAccountQueryException;
 import com.woori.wooriduri.corebank.service.CoreAccountQueryService;
@@ -61,5 +63,25 @@ public class CoreAccountQueryController {
         // return: 조회 결과를 반환한다. 성공하면 Spring이 HTTP 200의 JSON 응답으로 보낸다.
         // 서비스에서 ID 형식 오류나 계좌 없음 예외가 발생하면 각각 400·404로 처리된다.
         return service.getAccount(id);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 인증된 은행 운영자에게 계좌 목록(계좌번호 가림)과 종류별 잔액 합계를 돌려줍니다.
+     */
+    @GetMapping
+    public CoreAccountListResponse getAccounts(
+            @RequestParam(name = "owner_type", required = false) String ownerType,
+            @RequestParam(name = "page", required = false) String page,
+            @RequestParam(name = "size", required = false) String size,
+            HttpServletRequest request) {
+        if (request.getUserPrincipal() == null) {
+            throw new CoreAccountQueryException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "인증이 필요합니다.");
+        }
+        if (!request.isUserInRole("BANK_OPERATOR")) {
+            throw new CoreAccountQueryException(HttpStatus.FORBIDDEN, "FORBIDDEN", "은행 운영자 권한이 필요합니다.");
+        }
+        return service.getAccounts(ownerType, page, size);
     }
 }

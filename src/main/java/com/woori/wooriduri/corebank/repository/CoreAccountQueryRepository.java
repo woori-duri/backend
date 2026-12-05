@@ -1,17 +1,22 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: 은행 DB에서 계좌 상세와 잔액을 조회하고 응답의 계좌번호를 가립니다.
+ * 날짜: 2026-12-05
+ * 기능: 은행 DB에서 계좌 상세·목록과 종류별 잔액 합계를 조회하고 응답의 계좌번호를 가립니다.
  */
 package com.woori.wooriduri.corebank.repository;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import com.woori.wooriduri.corebank.dto.CoreAccountListResponse;
 import com.woori.wooriduri.corebank.dto.CoreAccountResponse;
 
 // Spring이 DB 접근 객체로 등록한다. SQL 실행 책임은 이 클래스에 모은다.
@@ -66,5 +71,44 @@ public class CoreAccountQueryRepository {
         // 목록을 순회 가능한 흐름(stream)으로 바꾼 뒤 첫 결과를 Optional로 반환한다.
         // 결과가 없으면 Optional.empty가 되고, 서비스가 이를 404로 변환한다.
         return rows.stream().findFirst();
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 종류(owner_type)로 거른 계좌 목록을 종류·번호 순으로 한 페이지씩 조회합니다. 계좌번호는 가립니다.
+     */
+    public CoreAccountListResponse findPage(String ownerType, int page, int size) {
+        String where = ownerType == null ? "" : " WHERE owner_type = ?";
+        List<Object> args = new ArrayList<>();
+        if (ownerType != null) args.add(ownerType);
+        long total = bankJdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM bank_core_db.core_account" + where, Long.class, args.toArray());
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(size);
+        pageArgs.add((long) page * size);
+        var items = bankJdbcTemplate.query("""
+            SELECT account_id, owner_type, owner_ref,
+                   balance, held_balance, status, updated_at, holder_name
+            FROM bank_core_db.core_account""" + where + " ORDER BY owner_type, account_id LIMIT ? OFFSET ?",
+            (rs, rowNum) -> toResponse(rs), pageArgs.toArray());
+        var summary = bankJdbcTemplate.query("""
+            SELECT owner_type, COUNT(*) accounts, SUM(balance) balance, SUM(held_balance) held_balance
+            FROM bank_core_db.core_account GROUP BY owner_type ORDER BY owner_type
+            """, (rs, rowNum) -> new CoreAccountListResponse.TypeSummary(rs.getString("owner_type"),
+                rs.getLong("accounts"), rs.getBigDecimal("balance").toPlainString(),
+                rs.getBigDecimal("held_balance").toPlainString()));
+        return new CoreAccountListResponse(items, page, size, total, summary);
+    }
+
+    private static CoreAccountResponse toResponse(ResultSet rs) throws SQLException {
+        return new CoreAccountResponse(
+            Long.toString(rs.getLong("account_id")),
+            rs.getString("owner_type"), rs.getString("owner_ref"),
+            MASKED_ACCOUNT_NUMBER,
+            rs.getBigDecimal("balance").toPlainString(),
+            rs.getBigDecimal("held_balance").toPlainString(), rs.getString("status"),
+            rs.getObject("updated_at", java.time.LocalDateTime.class).toInstant(ZoneOffset.UTC).toString(),
+            rs.getString("holder_name"));
     }
 }
