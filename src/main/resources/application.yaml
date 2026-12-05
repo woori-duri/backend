@@ -14,6 +14,10 @@ ai:
     model: ${CLAUDE_MODEL:claude-sonnet-5-5}
 
 app:
+  # 담당자: 최종관 / 날짜: 2026-12-05 / 로그인 토큰 서명 키와 쿠키 보안 설정. 실제 키는 .env 또는 서버 환경변수에만 넣습니다.
+  auth:
+    jwt-secret: ${JWT_SECRET:}
+    cookie-secure: ${AUTH_COOKIE_SECURE:false}
   datasource:
     bank:
       url: ${BANK_DATASOURCE_URL}
