@@ -50,6 +50,11 @@ class SettlementCalculationServiceTest {
      * 날짜: 2026-12-04
      * 기능: 취소 거래와 변경된 항목을 건너뛰고 정상 항목만 잠금 근거로 계산하는지 확인합니다.
      */
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 정산이 이용 완료 후에만 되도록 바뀐 규칙에 맞춰, 정상 사례 주문을 이용 완료 상태(완료 시각 = 기존 기준 시각)로 바꿨습니다.
+     */
     @Test @SuppressWarnings("unchecked") void revalidatesBeforeWritingAndSkipsProtectedItems() {
         var repository=mock(SettlementCalculationRepository.class);
         var eligibility=mock(SettlementEligibilityRepository.class);
@@ -61,7 +66,7 @@ class SettlementCalculationServiceTest {
         when(repository.findAfter(0)).thenReturn(List.of(1L,2L,3L));
         when(repository.findAfter(3)).thenReturn(List.of());
         var valid=new Facts(1,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","2",
-            "PAID",null,null,now.minusDays(1),"APPROVED",false,false,null);
+            "COMPLETED",null,now.minusDays(1),now.minusDays(1),"APPROVED",false,false,null);
         var canceled=new Facts(2,"MATCHED",true,true,true,true,"PG","PAYMENT_APPROVED","0",
             "CANCELED",null,null,now.minusDays(1),"CANCELED",true,false,null);
         when(eligibility.findAllLocked(List.of(1L,2L,3L))).thenReturn(List.of(valid,canceled));

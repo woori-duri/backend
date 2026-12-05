@@ -155,6 +155,7 @@ public class IndustryTemplateDraftUpdateService {
                 .map(this::asResponse).toList();
     }
 
+    // 담당자: 최종관 / 날짜: 2026-12-05 / 기능: 비어 있을 수 있는 JSON 칸(refund_policy 등)이 NULL이면 목록 조회 전체가 500으로 실패하던 문제를 고쳐, NULL은 JSON null로 응답합니다.
     private Map<String, Object> asResponse(IndustryTemplate template) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("template_id", template.getTemplateId());
@@ -164,18 +165,18 @@ public class IndustryTemplateDraftUpdateService {
         result.put("approved_by", template.getApprovedBy());
         result.put("approved_at", template.getApprovedAt());
         result.put("rejection_reason", template.getRejectionReason());
-        result.put("recipients", mapper.readTree(template.getRecipients()));
-        result.put("fee_policy", mapper.readTree(template.getFeePolicy()));
-        result.put("confirm_rule", mapper.readTree(template.getConfirmRule()));
-        result.put("settlement_cycle", mapper.readTree(template.getSettlementCycle()));
-        result.put("refund_policy", mapper.readTree(template.getRefundPolicy()));
-        result.put("custom_fields", mapper.readTree(template.getCustomFields()));
-        result.put("law_refs", mapper.readTree(template.getLawRefs()));
+        result.put("recipients", json(template.getRecipients()));
+        result.put("fee_policy", json(template.getFeePolicy()));
+        result.put("confirm_rule", json(template.getConfirmRule()));
+        result.put("settlement_cycle", json(template.getSettlementCycle()));
+        result.put("refund_policy", json(template.getRefundPolicy()));
+        result.put("custom_fields", json(template.getCustomFields()));
+        result.put("law_refs", json(template.getLawRefs()));
         industries.findById(template.getIndustryId()).ifPresent(industry -> result.put("industry", Map.of(
                 "industry_id", industry.getIndustryId(), "industry_code", industry.getIndustryCode(),
                 "industry_name", industry.getIndustryName(), "is_active", industry.getIsActive())));
         var citedIds = new java.util.LinkedHashSet<Long>();
-        for (var ref : mapper.readTree(template.getLawRefs()))
+        for (var ref : json(template.getLawRefs()))
             if (ref.path("law_id").canConvertToLong()) citedIds.add(ref.path("law_id").longValue());
         result.put("laws", laws.findAllById(citedIds).stream().map(law -> {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -187,6 +188,11 @@ public class IndustryTemplateDraftUpdateService {
             return item;
         }).toList());
         return result;
+    }
+
+    // 담당자: 최종관 / 날짜: 2026-12-05 / 기능: DB의 JSON 문자열을 읽고, NULL이면 예외 대신 JSON null을 돌려줍니다.
+    private tools.jackson.databind.JsonNode json(String value) {
+        return value == null ? tools.jackson.databind.node.NullNode.getInstance() : mapper.readTree(value);
     }
 
     @Transactional(readOnly = true)
@@ -226,6 +232,11 @@ public class IndustryTemplateDraftUpdateService {
      * 날짜: 2026-12-01
      * 기능: 승인 담당자가 등록된 업종 템플릿을 DB에서 삭제합니다.
      */
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 행을 지우지 않고 DELETED 상태로 바꿔 기록을 남기며, 쓰는 플랫폼 템플릿이 있으면 이유를 알려 주고 막습니다.
+     */
     @Transactional
     public void deleteRegistered(long templateId, Long reviewerId) {
         if (reviewerId == null || reviewerId <= 0)
@@ -234,8 +245,13 @@ public class IndustryTemplateDraftUpdateService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "템플릿을 찾을 수 없습니다."));
         if (!"APPROVED".equals(template.getStatus()))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "승인된 템플릿만 삭제할 수 있습니다.");
-        templates.delete(template);
-        templates.flush();
+        long inUse = templates.countPlatformTemplatesUsing(templateId);
+        if (inUse > 0)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "이 업종 템플릿을 쓰는 플랫폼 템플릿이 " + inUse + "개 있어 삭제할 수 없습니다.");
+        // 승인자·승인일은 그대로 두어 "누가 승인했던 템플릿인지" 기록을 보존합니다.
+        template.setStatus("DELETED");
+        templates.saveAndFlush(template);
     }
 
     /**

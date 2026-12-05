@@ -1,0 +1,113 @@
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-05
+ * 기능: API별 접근 규칙표를 보관하고, 요청자가 그 API를 쓸 수 있는지(허용·로그인 필요·권한 없음) 판정합니다.
+ */
+package com.woori.wooriduri.login.security;
+
+import static com.woori.wooriduri.login.security.AccessRule.Access.AUTHENTICATED;
+import static com.woori.wooriduri.login.security.AccessRule.Access.PUBLIC;
+import static com.woori.wooriduri.login.security.AccessRule.Access.ROLES;
+
+import java.util.List;
+import java.util.Optional;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.stereotype.Component;
+
+@Component
+public class AccessPolicy {
+    public enum Decision { ALLOW, UNAUTHENTICATED, FORBIDDEN }
+
+    // 사람 계정 역할
+    static final String REGISTRAR = "BANK_REGISTRAR";
+    static final String APPROVER = "BANK_APPROVER";
+    static final String OPERATOR = "BANK_OPERATOR";
+    // 사람 계정에 주지 않는 내부 시스템 역할. 계정계 컨트롤러의 기존 검사와 같은 이름입니다.
+    static final String SETTLEMENT_INTERNAL = "SETTLEMENT_INTERNAL";
+    static final String BANK_ADAPTER = "SIMULATED_BANK_ADAPTER";
+
+    private static final String TEMPLATE = "/api/v1/industry-templates";
+    private static final String REGIST = "/api/v1/platform-registration";
+
+    // 위에서부터 처음 맞는 규칙 하나만 적용합니다. 구체적인 경로를 먼저 적습니다.
+    // 표에 없는 API는 모두 막습니다(새 API를 만들고 규칙을 빠뜨려도 열리지 않게).
+    private final List<AccessRule> rules = List.of(
+            // 로그인
+            AccessRule.of("POST", "/api/auth/login", PUBLIC),
+            AccessRule.of("POST", "/api/auth/logout", PUBLIC),
+            AccessRule.of("GET", "/api/auth/me", AUTHENTICATED),
+
+            // 업종 템플릿: 등록 담당자가 작성하고 승인 담당자가 결정합니다.
+            // 정산 담당자는 지급액 근거(수수료율·지급일 규칙)를 확인하도록 보기만 허용합니다.
+            AccessRule.of("GET", TEMPLATE, ROLES, REGISTRAR, APPROVER, OPERATOR),
+            AccessRule.of("GET", TEMPLATE + "/{id}/approved", ROLES, REGISTRAR, APPROVER, OPERATOR),
+            AccessRule.of("POST", TEMPLATE + "/generate", ROLES, REGISTRAR),
+            AccessRule.of("POST", TEMPLATE + "/request-review", ROLES, REGISTRAR),
+            AccessRule.of("POST", TEMPLATE + "/{id}/request-review", ROLES, REGISTRAR),
+            AccessRule.of("POST", TEMPLATE + "/{id}/resubmit", ROLES, REGISTRAR),
+            AccessRule.of("PUT", TEMPLATE + "/{id}/draft", ROLES, REGISTRAR),
+            AccessRule.of("PUT", TEMPLATE + "/{id}/recipients", ROLES, REGISTRAR),
+            AccessRule.of("POST", TEMPLATE + "/{id}/approve", ROLES, APPROVER),
+            AccessRule.of("POST", TEMPLATE + "/{id}/reject", ROLES, APPROVER),
+            AccessRule.of("PUT", TEMPLATE + "/{id}", ROLES, APPROVER),
+            AccessRule.of("DELETE", TEMPLATE + "/{id}", ROLES, APPROVER),
+
+            // 플랫폼 등록·계약: 등록 담당자가 신청·작성하고 승인 담당자가 결정합니다.
+            AccessRule.of("GET", REGIST + "/platforms", ROLES, REGISTRAR),
+            AccessRule.of("GET", REGIST + "/platforms/{id}/merchants", ROLES, REGISTRAR),
+            AccessRule.of("GET", REGIST + "/bank-platforms/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
+            AccessRule.of("GET", REGIST + "/templates", ROLES, REGISTRAR, APPROVER, OPERATOR),
+            AccessRule.of("POST", REGIST + "/templates/request-review", ROLES, REGISTRAR),
+            AccessRule.of("PUT", REGIST + "/templates/{id}/decision", ROLES, APPROVER),
+            AccessRule.of("PUT", REGIST + "/templates/{id}", ROLES, APPROVER),
+            AccessRule.of("DELETE", REGIST + "/templates/{id}", ROLES, APPROVER),
+            AccessRule.of("PUT", REGIST + "/contracts/{id}", ROLES, REGISTRAR),
+            AccessRule.of("POST", REGIST + "/contracts/{id}/review", ROLES, REGISTRAR, APPROVER),
+
+            // 정산 운영: 날짜별 마감→수집→정산→지급과 회차 조회
+            AccessRule.of("GET", "/api/settlements/operations/**", ROLES, OPERATOR),
+            AccessRule.of("POST", "/api/demo/*", ROLES, OPERATOR),
+            AccessRule.of("GET", "/api/demo/*", ROLES, OPERATOR),
+
+            // 리포트: 은행 담당자 3명 모두 조회합니다. analytics 기능의 API가 아직 없어 주소를 미리 잡아 둡니다.
+            AccessRule.of("GET", "/api/analytics/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
+            AccessRule.of("GET", "/api/reports/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
+
+            // 계정계: 사람은 조회만, 돈을 움직이는 요청은 내부 시스템만
+            AccessRule.of("GET", "/api/core/transfers/by-instruction", ROLES, SETTLEMENT_INTERNAL),
+            AccessRule.of("GET", "/api/core/refunds/by-instruction", ROLES, SETTLEMENT_INTERNAL),
+            AccessRule.of("GET", "/api/core/**", ROLES, OPERATOR),
+            AccessRule.of("POST", "/api/core/deposits", ROLES, BANK_ADAPTER),
+            AccessRule.of("POST", "/api/core/transfers/**", ROLES, SETTLEMENT_INTERNAL),
+            AccessRule.of("POST", "/api/core/refunds/**", ROLES, SETTLEMENT_INTERNAL));
+
+    public List<AccessRule> rules() {
+        return rules;
+    }
+
+    public Optional<AccessRule> find(String method, String path) {
+        return rules.stream().filter(r -> r.matches(method, path)).findFirst();
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 규칙표에서 처음 맞는 규칙으로 판정합니다. 규칙이 없으면 막고, 로그인 전이면 401·역할이 없으면 403으로 나눕니다.
+     */
+    public Decision decide(HttpServletRequest request, String path) {
+        Optional<AccessRule> rule = find(request.getMethod(), path);
+        if (rule.isPresent() && rule.get().access() == PUBLIC) {
+            return Decision.ALLOW;
+        }
+        if (request.getUserPrincipal() == null) {
+            return Decision.UNAUTHENTICATED;
+        }
+        if (rule.isEmpty()) {
+            return Decision.FORBIDDEN;
+        }
+        if (rule.get().access() == AUTHENTICATED) {
+            return Decision.ALLOW;
+        }
+        return rule.get().roles().stream().anyMatch(request::isUserInRole) ? Decision.ALLOW : Decision.FORBIDDEN;
+    }
+}

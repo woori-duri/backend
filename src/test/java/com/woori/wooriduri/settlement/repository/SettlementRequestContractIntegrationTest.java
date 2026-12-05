@@ -69,9 +69,10 @@ class SettlementRequestContractIntegrationTest {
             (platform_id,external_merchant_id,merchant_code,merchant_name,status,created_at)
             VALUES (?, 'TEST', 'TEST', '테스트 입점사', 'ACTIVE', UTC_TIMESTAMP(3))
             """, platform);
+        // 담당자: 최종관 / 날짜: 2026-12-05 / 기능: 은행 역할이 등록·승인·정산으로 나뉘어 템플릿 승인자를 BANK_APPROVER 계정으로 만듭니다.
         reviewer = insert("""
             INSERT INTO bank_settlement_db.user_account (username,password_hash,role,is_active,created_at)
-            VALUES (?, 'test-only-not-a-login-hash', 'BANK_ADMIN', 1, UTC_TIMESTAMP(3))
+            VALUES (?, 'test-only-not-a-login-hash', 'BANK_APPROVER', 1, UTC_TIMESTAMP(3))
             """, code);
         long industryTemplate = insert("""
             INSERT INTO bank_settlement_db.industry_template

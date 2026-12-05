@@ -31,12 +31,19 @@ class SettlementProcessingSchedulerTest {
      * 날짜: 2026-12-05
      * 기능: 기본 자동 실행과 명시적 비활성화 설정을 확인합니다.
      */
-    @Test void enablesByDefaultAndSupportsDisabling() {
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 자동 처리가 기본에서 빠진 것에 맞춰, 설정이 없거나 false면 꺼지고 true를 직접 넣었을 때만 켜지는지 확인하도록 바꿨습니다.
+     */
+    @Test void disabledByDefaultAndEnabledOnlyWhenSetToTrue() {
         var context = new ApplicationContextRunner()
             .withBean(SettlementPipelineService.class, () -> mock(SettlementPipelineService.class))
             .withUserConfiguration(SettlementProcessingScheduler.class);
-        context.run(app -> assertEquals(1, app.getBeansOfType(SettlementProcessingScheduler.class).size()));
+        context.run(app -> assertTrue(app.getBeansOfType(SettlementProcessingScheduler.class).isEmpty()));
         context.withPropertyValues("app.settlement.auto-processing.enabled=false")
             .run(app -> assertTrue(app.getBeansOfType(SettlementProcessingScheduler.class).isEmpty()));
+        context.withPropertyValues("app.settlement.auto-processing.enabled=true")
+            .run(app -> assertEquals(1, app.getBeansOfType(SettlementProcessingScheduler.class).size()));
     }
 }

@@ -1,12 +1,13 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-26
- * 기능: 계좌 조회 규칙과 오류를 처리합니다.
+ * 날짜: 2026-12-05
+ * 기능: 계좌 상세·목록 조회 규칙과 오류를 처리합니다.
  */
 package com.woori.wooriduri.corebank.service;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import com.woori.wooriduri.corebank.dto.CoreAccountListResponse;
 import com.woori.wooriduri.corebank.dto.CoreAccountResponse;
 import com.woori.wooriduri.corebank.repository.CoreAccountQueryRepository;
 
@@ -61,6 +62,30 @@ public class CoreAccountQueryService {
     // private: 이 클래스 내부에서만 사용하는 보조 메서드다.
     // 같은 입력 오류를 여러 곳에서 일관되게 만들기 위해 분리했다. 여기서는 예외를 만들기만 한다.
     // 호출한 쪽의 throw가 실제 처리를 중단하며, 오류 처리기가 HTTP 400과 JSON 응답으로 변환한다.
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 계좌 종류·페이지 값을 검사한 뒤 계좌 목록과 종류별 잔액 합계를 돌려줍니다.
+     */
+    public CoreAccountListResponse getAccounts(String ownerType, String page, String size) {
+        String type = ownerType == null || ownerType.isBlank() ? null : ownerType.trim();
+        if (type != null && !type.matches("[A-Z_]{1,20}")) {
+            throw new CoreAccountQueryException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "계좌 종류를 확인해 주세요.");
+        }
+        int pageNo = number(page, 0, 0, 100000);
+        int pageSize = number(size, 20, 1, 100);
+        return repository.findPage(type, pageNo, pageSize);
+    }
+
+    private static int number(String value, int fallback, int min, int max) {
+        if (value == null || value.isBlank()) return fallback;
+        if (!value.matches("[0-9]{1,6}") || Integer.parseInt(value) < min || Integer.parseInt(value) > max) {
+            throw new CoreAccountQueryException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST",
+                "page는 0~100000, size는 1~100 사이의 숫자여야 합니다.");
+        }
+        return Integer.parseInt(value);
+    }
+
     private CoreAccountQueryException invalidId() {
         return new CoreAccountQueryException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST",
             "계좌 ID는 BIGINT 범위의 음수가 아닌 숫자 문자열이어야 합니다.");

@@ -33,13 +33,24 @@ class SettlementEligibilityServiceTest {
      * 날짜: 2026-12-03
      * 기능: 미이용 결제도 승인 시각에서 계약 일수가 지나면 대상이 되는지 확인합니다.
      */
-    @Test void paymentDoesNotRequireCompletionAndIncludesBoundary() {
-        var f=facts("PG","PAYMENT_APPROVED","2","PAID",null,null,now.minusDays(2),
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 결제 승인 기준 계약도 이용 전이면 결제 후 며칠이 지나도 이용 대기이고, 이용 완료 시각부터 일수를 세는지 확인합니다(경계 포함).
+     */
+    @Test void paymentRuleWaitsForUsageAndCountsFromCompletion() {
+        var unused=facts("PG","PAYMENT_APPROVED","2","PAID",null,null,now.minusDays(10),
             "MATCHED",true,true,true,false,false,null);
-        var result=SettlementEligibilityService.decide(f,now);
+        var waiting=SettlementEligibilityService.decide(unused,now);
+        assertEquals("WAITING_USAGE",waiting.status());
+        assertEquals("SERVICE_NOT_COMPLETED",waiting.reason());
+        assertNull(waiting.qualifiedAt());
+        var used=facts("PG","PAYMENT_APPROVED","2","COMPLETED","FLIGHT_COMPLETED",now.minusDays(2),now.minusDays(10),
+            "MATCHED",true,true,true,false,false,null);
+        var result=SettlementEligibilityService.decide(used,now);
         assertEquals("ELIGIBLE",result.status());
         assertEquals(now,result.qualifiedAt());
-        assertEquals("WAITING_USAGE",SettlementEligibilityService.decide(f,now.minusNanos(1)).status());
+        assertEquals("WAITING_USAGE",SettlementEligibilityService.decide(used,now.minusNanos(1)).status());
     }
 
     /**
@@ -66,9 +77,14 @@ class SettlementEligibilityServiceTest {
         assertEquals("HELD",SettlementEligibilityService.decide(normal("PG","UNKNOWN","0",now),now).status());
     }
 
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 이용 완료 기준으로 바뀐 규칙에 맞춰, 환불·변경 판정 사례의 주문을 이용 완료 상태로 바꿨습니다(판정 기대값은 그대로).
+     */
     @Test void changedTradeWaitsAndRefundsBlock() {
         for (String refund : List.of("REQUESTED","HELD","APPROVED","COMPLETED","BANK_RETURNED","REJECTED")) {
-            var f=facts("PG","PAYMENT_APPROVED","0","PAID",null,null,now,"MATCHED",true,true,true,false,false,refund);
+            var f=facts("PG","PAYMENT_APPROVED","0","COMPLETED",null,now,now,"MATCHED",true,true,true,false,false,refund);
             String expected=switch(refund) {
                 case "REJECTED" -> "ELIGIBLE";
                 case "COMPLETED","BANK_RETURNED" -> "EXCLUDED";
@@ -76,13 +92,13 @@ class SettlementEligibilityServiceTest {
             };
             assertEquals(expected,SettlementEligibilityService.decide(f,now).status());
         }
-        var stale=facts("PG","PAYMENT_APPROVED","0","PAID",null,null,now,"MATCHED",false,true,true,false,false,null);
+        var stale=facts("PG","PAYMENT_APPROVED","0","COMPLETED",null,now,now,"MATCHED",false,true,true,false,false,null);
         assertEquals("WAITING_TRADE",SettlementEligibilityService.decide(stale,now).status());
         var canceled=facts("PG","PAYMENT_APPROVED","0","CANCELED",null,null,now,"MATCHED",true,true,true,true,false,null);
         assertEquals("EXCLUDED",SettlementEligibilityService.decide(canceled,now).status());
-        var inactive=facts("PG","PAYMENT_APPROVED","0","PAID",null,null,now,"MATCHED",true,false,true,false,false,null);
+        var inactive=facts("PG","PAYMENT_APPROVED","0","COMPLETED",null,now,now,"MATCHED",true,false,true,false,false,null);
         assertEquals("HELD",SettlementEligibilityService.decide(inactive,now).status());
-        var invalid=facts("PG","PAYMENT_APPROVED","0","PAID",null,null,now,"MATCHED",true,true,false,false,false,null);
+        var invalid=facts("PG","PAYMENT_APPROVED","0","COMPLETED",null,now,now,"MATCHED",true,true,false,false,false,null);
         assertEquals("HELD",SettlementEligibilityService.decide(invalid,now).status());
     }
 

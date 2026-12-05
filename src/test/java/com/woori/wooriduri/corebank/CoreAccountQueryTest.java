@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-30
- * 기능: 실제 MySQL 계좌 조회의 명세·권한·오류 처리와 데이터 변경 방지를 검증합니다.
+ * 날짜: 2026-12-05
+ * 기능: 실제 MySQL 계좌 상세·목록 조회의 명세·권한·오류 처리와 데이터 변경 방지를 검증합니다.
  */
 package com.woori.wooriduri.corebank;
 
@@ -157,5 +157,45 @@ class CoreAccountQueryTest {
             .setControllerAdvice(new CoreAccountQueryExceptionHandler()).build();
         failingMvc.perform(operator("1")).andExpect(status().isInternalServerError())
             .andExpect(content().json("{\"code\":\"INTERNAL_ERROR\",\"message\":\"계좌 조회 중 오류가 발생했습니다.\"}"));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 계좌 목록이 종류로 걸러지고 계좌번호를 가리며 종류별 합계를 함께 주는지 확인합니다.
+     */
+    @Test
+    void listsAccountsByTypeWithMaskedNumberAndSummary() throws Exception {
+        long funds = jdbc.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_account WHERE owner_type='FUND'", Long.class);
+        mvc.perform(get("/api/core/accounts").param("owner_type", "FUND").param("size", "100").with(request -> {
+                request.setUserPrincipal(() -> "operator-test-user");
+                request.addUserRole("BANK_OPERATOR");
+                return request;
+            }))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.total").value(funds))
+            .andExpect(jsonPath("$.items[?(@.account_id == '%s')].holder_name", accountId).value("테스트 전용 예금주"))
+            .andExpect(jsonPath("$.items[*].owner_type", org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is("FUND"))))
+            .andExpect(jsonPath("$.items[*].account_number", org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is("********"))))
+            .andExpect(jsonPath("$.summary[?(@.owner_type == 'FUND')].accounts").value((int) funds));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 계좌 목록도 로그인·운영자 권한이 없으면 막히고, 잘못된 종류·페이지는 400인지 확인합니다.
+     */
+    @Test
+    void accountListRequiresOperatorAndValidParams() throws Exception {
+        mvc.perform(get("/api/core/accounts")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/core/accounts").principal(() -> "other-test-user")).andExpect(status().isForbidden());
+        for (String[] bad : new String[][]{{"owner_type", "fund;"}, {"size", "0"}, {"size", "101"}, {"page", "-1"}}) {
+            mvc.perform(get("/api/core/accounts").param(bad[0], bad[1]).with(request -> {
+                    request.setUserPrincipal(() -> "operator-test-user");
+                    request.addUserRole("BANK_OPERATOR");
+                    return request;
+                }))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
     }
 }

@@ -3,6 +3,11 @@
  * 날짜: 2026-12-04
  * 기능: 연결된 계약의 시작 이벤트와 경과 일수로 정산 자격을 판정합니다. 선택 기준 시각으로 판정합니다.
  */
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-05
+ * 기능: 팀 규칙(정산은 무조건 서비스 이용 완료 후)에 맞춰, 결제 승인 기준 계약도 이용 완료 시각부터 경과 일수를 세게 바꿨습니다.
+ */
 package com.woori.wooriduri.settlement.service;
 
 import com.woori.wooriduri.settlement.repository.SettlementEligibilityRepository;
@@ -73,6 +78,11 @@ public class SettlementEligibilityService {
      * 날짜: 2026-12-03
      * 기능: 취소·보류·대사 최신성을 확인하고 계약 이벤트 시각에 한국 달력일을 더해 자격을 판정합니다.
      */
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-05
+     * 기능: 결제 승인 기준 계약이어도 결제 시각 대신 서비스 이용 완료 시각을 기준으로 삼고, 이용 전이면 이용 대기로 둡니다.
+     */
     static Decision decide(Facts f, LocalDateTime now) {
         if (f.canceled() || "COMPLETED".equals(f.refundStatus()) || "BANK_RETURNED".equals(f.refundStatus()))
             return result("EXCLUDED","TRADE_CANCELED_OR_REFUNDED");
@@ -95,8 +105,10 @@ public class SettlementEligibilityService {
         } catch (NumberFormatException e) { return result("HELD","CONFIRM_RULE_INVALID"); }
         LocalDateTime eventAt;
         if ("PG".equals(f.source()) && "PAYMENT_APPROVED".equals(f.event())) {
-            eventAt=f.approvedAt();
-            if (eventAt==null) return result("WAITING_PAYMENT","PAYMENT_APPROVAL_TIME_MISSING");
+            // 결제 승인만으로는 정산하지 않는다. 이용 완료 이벤트 종류는 계약에 없으므로 완료 시각만 확인한다.
+            if (!"COMPLETED".equals(f.orderStatus()) || f.completedAt()==null)
+                return result("WAITING_USAGE","SERVICE_NOT_COMPLETED");
+            eventAt=f.completedAt();
         } else if ("PLATFORM".equals(f.source()) &&
                 ("FLIGHT_COMPLETED".equals(f.event()) || "DELIVERY_COMPLETED".equals(f.event()))) {
             if (!"COMPLETED".equals(f.orderStatus()) || f.completedAt()==null)

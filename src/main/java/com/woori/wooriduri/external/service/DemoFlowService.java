@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-04
- * 기능: 시연 버튼을 날짜와 단계 순서대로 한 서버에서만 실행하게 하고 시작일과 진행 상태를 관리합니다.
+ * 날짜: 2026-12-05
+ * 기능: 정산 운영 화면의 날짜별 단계 버튼을 날짜와 단계 순서대로 한 서버에서만 실행하게 하고, 시작일과 진행 상태를 관리하며 화면에 보이는 안내 문구에 "시연"을 쓰지 않습니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -76,7 +76,7 @@ public class DemoFlowService {
         return locked(() -> {
             DemoProgressResponse now = progress();
             if (now.startDate() == null) {
-                throw new DemoRuleException("START_REQUIRED", "시연 시작일을 먼저 정해 주세요.");
+                throw new DemoRuleException("START_REQUIRED", "정산 시작일을 먼저 정해 주세요.");
             }
             if (now.completed().contains(new Completed(date, step.name()))) {
                 throw new DemoRuleException("ALREADY_DONE", "이미 완료한 단계입니다.");
@@ -130,11 +130,11 @@ public class DemoFlowService {
      */
     public DemoProgressResponse start(LocalDate date) {
         if (!checksOrder) {
-            throw new DemoRuleException("DEMO_DISABLED", "자동 마감·수집이 켜져 있어 날짜별 시연을 시작할 수 없습니다.");
+            throw new DemoRuleException("DEMO_DISABLED", "자동 마감·수집이 켜져 있어 날짜별 정산을 시작할 수 없습니다.");
         }
         return locked(() -> {
             if (!progress().completed().isEmpty()) {
-                throw new DemoRuleException("ALREADY_STARTED", "이미 진행 중인 시연이 있습니다.");
+                throw new DemoRuleException("ALREADY_STARTED", "이미 진행 중인 날짜별 정산이 있습니다.");
             }
             if (alreadyProcessed(date)) {
                 throw new DemoRuleException("ALREADY_PROCESSED", "시작일 이후의 마감 또는 수집 데이터가 이미 있습니다.");
@@ -182,7 +182,7 @@ public class DemoFlowService {
             try (var statement = connection.createStatement()) {
                 try (var result = statement.executeQuery("SELECT GET_LOCK('wooriduri_demo', 0)")) {
                     if (!result.next() || result.getInt(1) != 1) {
-                        throw new ExternalJobBusyException("시연");
+                        throw new ExternalJobBusyException("날짜별 정산");
                     }
                 }
                 try {
