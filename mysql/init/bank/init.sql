@@ -246,6 +246,8 @@ CREATE TABLE `bank_settlement_db`.`industry_template` (
   CONSTRAINT `chk_industry_template_03` CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
+-- 담당자: 최종관 / 날짜: 2026-12-05
+-- 기능: 은행 담당자 역할을 플랫폼 등록(BANK_REGISTRAR), 승인(BANK_APPROVER), 정산(BANK_OPERATOR)으로 나누고, 모든 권한을 가진 SUPER_ADMIN을 둡니다.
 CREATE TABLE `bank_settlement_db`.`user_account` (
   `user_id` BIGINT NOT NULL AUTO_INCREMENT,
   `username` VARCHAR(64) NOT NULL,
@@ -258,8 +260,8 @@ CREATE TABLE `bank_settlement_db`.`user_account` (
   PRIMARY KEY (`user_id`),
   UNIQUE KEY `uk_user_account_01` (username),
   CONSTRAINT `chk_user_account_01` CHECK (is_active IN (0,1)),
-  CONSTRAINT `chk_user_account_02` CHECK (role IN ('BANK_ADMIN','PLATFORM','MERCHANT')),
-  CONSTRAINT `chk_user_account_03` CHECK ((role='BANK_ADMIN' AND platform_id IS NULL AND merchant_id IS NULL) OR (role='PLATFORM' AND platform_id IS NOT NULL AND merchant_id IS NULL) OR (role='MERCHANT' AND platform_id IS NULL AND merchant_id IS NOT NULL))
+  CONSTRAINT `chk_user_account_02` CHECK (role IN ('BANK_REGISTRAR','BANK_APPROVER','BANK_OPERATOR','PLATFORM','MERCHANT','SUPER_ADMIN')),
+  CONSTRAINT `chk_user_account_03` CHECK ((role IN ('BANK_REGISTRAR','BANK_APPROVER','BANK_OPERATOR') AND platform_id IS NULL AND merchant_id IS NULL) OR (role='PLATFORM' AND platform_id IS NOT NULL AND merchant_id IS NULL) OR (role='MERCHANT' AND platform_id IS NULL AND merchant_id IS NOT NULL) OR (role='SUPER_ADMIN' AND platform_id IS NOT NULL AND merchant_id IS NOT NULL))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
 CREATE TABLE `bank_settlement_db`.`platform` (
@@ -1251,10 +1253,12 @@ INSERT INTO `bank_settlement_db`.`settlement_account` (`account_id`, `owner_type
 UPDATE `bank_settlement_db`.`platform` p JOIN `bank_settlement_db`.`settlement_account` s ON s.platform_id=p.platform_id AND s.owner_type='PLATFORM' SET p.settlement_account_id=s.account_id;
 UPDATE `bank_settlement_db`.`merchant` m JOIN `bank_settlement_db`.`settlement_account` s ON s.merchant_id=m.merchant_id AND s.owner_type='MERCHANT' SET m.settlement_account_id=s.account_id;
 
+-- 담당자: 최종관 / 날짜: 2026-12-05
+-- 기능: 은행 담당자 로그인 계정 3개(승인·플랫폼 등록·정산)를 만듭니다. 누리항공에 연결되는 계정은 누리항공 데이터 뒤에서 만듭니다.
 INSERT INTO `bank_settlement_db`.`user_account` (`user_id`, `username`, `password_hash`, `role`, `is_active`, `created_at`, `platform_id`, `merchant_id`) VALUES
-(1, 'bank_admin', '$2y$12$imdY/WAAb6tyn0lvvRdHf.AMAezshDMiDGBKiQ2yyljTeRqf9Wr82', 'BANK_ADMIN', 1, '2026-01-01 00:00:00.000', NULL, NULL),
-(2, 'platform_stay', '$2y$12$l6449jPD2UDJ39cB4E2mDe/eYj7Bx8/J6m03et2yG08os1AvUFQzi', 'PLATFORM', 1, '2026-01-01 00:00:00.000', 1005, NULL),
-(3, 'merchant_hotel', '$2y$12$o1vXyPUBPRXIGg7vEfEW5OzBa/AZIOhfTS.EhmIG.smNLxnF7lp7y', 'MERCHANT', 1, '2026-01-01 00:00:00.000', NULL, 10013);
+(1, 'bank_approver', '$2y$12$GI0OsSicN3h6i4vMDwhJSO1DsGBKjD8E3eVerwB492RTgrPPezQw6', 'BANK_APPROVER', 1, '2026-01-01 00:00:00.000', NULL, NULL),
+(4, 'bank_register', '$2y$12$smFNs6PSnELNnqdVnVNLY.ZkYzFg2UXxWSk.y.Y99yee75N.8svxy', 'BANK_REGISTRAR', 1, '2026-01-01 00:00:00.000', NULL, NULL),
+(5, 'bank_settlement', '$2y$12$KbU4VNrc99DxzoNQz29FNOJOdqjw2JMlbzmj8j3IZ2JAolMqCiDkC', 'BANK_OPERATOR', 1, '2026-01-01 00:00:00.000', NULL, NULL);
 -- AIR/PHM 4개 플랫폼은 운영 가능, 나머지는 목록·등록·중지 상태 사례다.
 UPDATE platform SET status=CASE WHEN platform_id BETWEEN 1001 AND 1004 THEN 'ACTIVE'
                                WHEN MOD(platform_id,2)=0 THEN 'SUSPENDED' ELSE 'DRAFT' END;
@@ -1329,7 +1333,7 @@ LEFT JOIN bank_settlement_db.merchant m ON m.platform_id=p.platform_id
 WHERE p.platform_id BETWEEN 1001 AND 1004
 GROUP BY p.platform_id,p.platform_code,p.industry_id,p.status ORDER BY p.platform_id;
 SELECT user_id, role, is_active FROM bank_settlement_db.user_account WHERE user_id=1;
--- 예상: AIR(1), PHM(2), 플랫폼 1001~1004 각각 입점사 3개, user_id=1 BANK_ADMIN.
+-- 예상: AIR(1), PHM(2), 플랫폼 1001~1004 각각 입점사 3개, user_id=1 BANK_APPROVER.
 
 -- 법령 category도 동일 코드로 옮깁니다. law_id와 템플릿의 law_refs는 그대로 보존됩니다.
 -- 새 코드로 동일 UNIQUE 키가 이미 존재하면 중복 키 오류로 중단하고 수동 검토합니다.
@@ -2532,6 +2536,13 @@ INSERT INTO bank_interface_db.interface_platform (`platform_id`, `pg_id`, `pg_me
 (1018, 'PG-001', 'MID-PHM-005', NULL, 1, 'DRAFT', '2024-01-01 00:00:00.000')
 ON DUPLICATE KEY UPDATE platform_id = platform_id;
 COMMIT;
+
+-- 담당자: 최종관 / 날짜: 2026-12-05
+-- 기능: 정산 데이터가 가장 많은 누리항공에 연결된 플랫폼·입점사·전체 권한 로그인 계정 3개를 만듭니다.
+INSERT INTO `bank_settlement_db`.`user_account` (`user_id`, `username`, `password_hash`, `role`, `is_active`, `created_at`, `platform_id`, `merchant_id`) VALUES
+(2, 'platform_air', '$2y$12$ETBbRBt37d0KBrZp79r/yePIWAeqoH4Uf6Ucm48mJKGV9lvDAIrzu', 'PLATFORM', 1, '2026-01-01 00:00:00.000', 1015, NULL),
+(3, 'merchant_air', '$2y$12$n4jHu2h2f1btQelCt2gtj.2CaLREo9fFv4oGtIcKwXX1D2qkU8xKS', 'MERCHANT', 1, '2026-01-01 00:00:00.000', NULL, 10045),
+(6, 'super_admin', '$2y$12$x7vZYTIbFIOB9BfphH10euxlo85ZEMK7yVJKd9Y2PbIf4XvzJYCm2', 'SUPER_ADMIN', 1, '2026-01-01 00:00:00.000', 1015, 10045);
 
 
 -- 담당자: 김다윤 / 날짜: 2026-12-04
