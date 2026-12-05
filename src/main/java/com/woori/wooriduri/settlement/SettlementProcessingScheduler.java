@@ -3,6 +3,12 @@
  * 날짜: 2026-12-05
  * 기능: 서버 준비 완료 후와 일정 간격마다 미완료 정산을 자동 처리합니다.
  */
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-05
+ * 기능: 자동 처리를 기본에서 뺐습니다. app.settlement.auto-processing.enabled=true를 직접 넣었을 때만 켜지고,
+ *       설정이 없으면 꺼져 있어 정산은 날짜별 정산 버튼으로만 진행됩니다(테스트·서버 기동 중 실제 지급이 나가는 사고 방지).
+ */
 package com.woori.wooriduri.settlement;
 
 import com.woori.wooriduri.settlement.service.SettlementPipelineService;
@@ -18,7 +24,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 @EnableScheduling
-@ConditionalOnProperty(name = "app.settlement.auto-processing.enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnProperty(name = "app.settlement.auto-processing.enabled", havingValue = "true", matchIfMissing = false)
 public class SettlementProcessingScheduler {
     private static final Logger log = LoggerFactory.getLogger(SettlementProcessingScheduler.class);
     private final SettlementPipelineService pipeline;
