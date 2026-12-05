@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-04
- * 기능: 시연 화면의 단계별 버튼이 PG 마감, 대외계 수집, 정산, 지급을 날짜 순서대로 즉시 실행하도록 받고 진행 상태와 날짜별 입금을 돌려줍니다.
+ * 날짜: 2026-12-05
+ * 기능: 정산 운영 화면의 단계별 버튼이 PG 마감, 대외계 수집, 정산, 지급을 날짜 순서대로 즉시 실행하도록 받고 진행 상태와 날짜별 입금을 돌려줍니다.
  */
 package com.woori.wooriduri.external.controller;
 
@@ -79,7 +79,7 @@ public class DemoCloseController {
     @PostMapping("/start")
     public DemoProgressResponse start(@RequestBody DemoStartRequest request) {
         if (request == null || request.date() == null) {
-            throw new InvalidDemoRequest("시연을 시작할 날짜(date)를 입력해 주세요.");
+            throw new InvalidDemoRequest("정산을 시작할 날짜(date)를 입력해 주세요.");
         }
         return flow.start(request.date());
     }
