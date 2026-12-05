@@ -1,7 +1,7 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-04
- * 기능: 실제 은행 DB에서 계약 연결과 정산 묶음 처리의 재검증·잠금·롤백 및 중복 방지를 검증합니다.
+ * 날짜: 2026-12-05
+ * 기능: 실제 은행 DB에서 계약 연결·정산 처리와 이벤트 기록의 원자성·중복 방지를 검증합니다.
  */
 package com.woori.wooriduri.settlement.repository;
 
@@ -113,6 +113,62 @@ class SettlementRequestContractIntegrationTest {
             INSERT INTO bank_settlement_db.settlement_request (platform_id,external_request_id,received_at,status)
             VALUES (?, ?, UTC_TIMESTAMP(3), 'PROCESSING')
             """, platform, code);
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-05
+     * 기능: 생성·자격 변경을 대상별로 기록하고 동일 상태 재검사와 상태 보호로 무시된 변경은 생략합니다.
+     */
+    @Test
+    void recordsItemTransitionsWithoutDuplicateChecks() {
+        contract(merchant,"APPROVED","EVENT-V1");
+        assertEquals(1,repository.insertPendingItems(platform,request));
+        long id=((Number)item().get("seller_settlement_item_id")).longValue();
+        assertEquals(1,eventCount(id,"ITEM_CREATED"));
+        assertEquals(0,repository.insertPendingItems(platform,request));
+        assertEquals(1,eventCount(id,"ITEM_CREATED"));
+        var facts=eligibility.findLocked(id).orElseThrow();
+        var now=java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
+        eligibility.save(facts,"WAITING_USAGE","SERVICE_NOT_COMPLETED",null,now);
+        eligibility.save(facts,"WAITING_USAGE","SERVICE_NOT_COMPLETED",null,now.plusSeconds(1));
+        assertEquals(1,eventCount(id,"ELIGIBILITY_CHANGED"));
+        eligibility.save(facts,"ELIGIBLE",null,now,now.plusSeconds(2));
+        eligibility.save(facts,"WAITING_USAGE","SERVICE_NOT_COMPLETED",null,now.plusSeconds(3));
+        assertEquals(3,eventCount(id,"ELIGIBILITY_CHANGED"));
+        var evidence=bank.queryForObject("SELECT evidence FROM bank_settlement_db.settlement_event WHERE entity_type='ITEM' AND entity_id=? AND event_type='ELIGIBILITY_CHANGED' ORDER BY event_id DESC LIMIT 1",String.class,id);
+        var node=new tools.jackson.databind.ObjectMapper().readTree(evidence);
+        assertEquals("ELIGIBLE",node.path("before").path("eligibility_status").asText());
+        assertEquals("WAITING_USAGE",node.path("after").path("eligibility_status").asText());
+        bank.update("UPDATE bank_settlement_db.seller_settlement_items SET approval_status='HELD' WHERE seller_settlement_item_id=?",id);
+        eligibility.save(facts,"ELIGIBLE",null,now,now.plusSeconds(4));
+        assertEquals(3,eventCount(id,"ELIGIBILITY_CHANGED"));
+    }
+
+    /**
+     * 담당자: 김다윤
+     * 날짜: 2026-12-05
+     * 기능: 업무 저장 후 예외가 발생하면 같은 저장점 안의 이벤트도 함께 롤백합니다.
+     */
+    @Test
+    void rollsBackEventsWithItemChanges() {
+        contract(merchant,"APPROVED","EVENT-ROLLBACK");
+        repository.insertPendingItems(platform,request);
+        long id=((Number)item().get("seller_settlement_item_id")).longValue();
+        var tx=new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.support.JdbcTransactionManager(bankSource));
+        tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NESTED);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,()->tx.execute(status -> {
+            var facts=eligibility.findLocked(id).orElseThrow();
+            eligibility.save(facts,"WAITING_USAGE","SERVICE_NOT_COMPLETED",null,java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
+            assertEquals(1,eventCount(id,"ELIGIBILITY_CHANGED"));
+            throw new IllegalStateException("test rollback");
+        }));
+        assertEquals("PENDING",item().get("eligibility_status"));
+        assertEquals(0,eventCount(id,"ELIGIBILITY_CHANGED"));
+    }
+
+    private int eventCount(long id,String type) {
+        return bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_event WHERE entity_type='ITEM' AND entity_id=? AND event_type=?",Integer.class,id,type);
     }
 
     /**
@@ -481,8 +537,8 @@ class SettlementRequestContractIntegrationTest {
 
     /**
      * 담당자: 김다윤
-     * 날짜: 2026-12-04
-     * 기능: 정산 지급 지시가 기존 계정계에서 판매자·플랫폼으로 정확히 한 번 이체되고 반복 실행에 중복되지 않는지 검증합니다.
+     * 날짜: 2026-12-05
+     * 기능: 판매자·플랫폼 이체와 성공 이벤트가 재호출에도 각각 한 번만 남는지 검증합니다.
      */
     @Test
     void dispatchesBothRecipientsThroughCoreAndDoesNotPayTwice() {
@@ -505,6 +561,11 @@ class SettlementRequestContractIntegrationTest {
         assertEquals(new java.math.BigDecimal("300"),bank.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id=?",java.math.BigDecimal.class,fixture.platformCore()));
         assertEquals(2,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=? AND status='PAID' AND reserved_amount=0",Integer.class,id));
         assertEquals(2,bank.queryForObject("SELECT COUNT(*) FROM bank_core_db.core_transfer t JOIN bank_settlement_db.settlement_payout_instruction i ON i.payout_id=t.payout_id WHERE i.seller_settlement_item_id=? AND t.status='SUCCEEDED'",Integer.class,id));
+        String eventSql="SELECT COUNT(*) FROM bank_settlement_db.settlement_event e JOIN bank_settlement_db.settlement_payout_instruction p ON e.entity_type='PAYOUT' AND e.entity_id=p.payout_id WHERE p.seller_settlement_item_id=? AND e.event_type='PAYOUT_SUCCEEDED'";
+        assertEquals(2,bank.queryForObject(eventSql,Integer.class,id));
+        long payout=bank.queryForObject("SELECT MIN(payout_id) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=?",Long.class,id);
+        coreTransfers.execute("settlement-batch","settlement-payout-"+payout,Long.toString(payout));
+        assertEquals(2,bank.queryForObject(eventSql,Integer.class,id));
         var second=service.dispatchPayable();
         assertEquals(0,second.createdInstructions());assertEquals(0,second.paidInstructions());
         assertEquals(2,bank.queryForObject("SELECT COUNT(*) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=?",Integer.class,id));
