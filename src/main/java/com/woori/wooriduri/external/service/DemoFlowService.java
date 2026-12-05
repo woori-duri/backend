@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-05
- * 기능: 정산 운영 화면의 날짜별 단계 버튼을 날짜와 단계 순서대로 한 서버에서만 실행하게 하고, 시작일과 진행 상태를 관리하며 화면에 보이는 안내 문구에 "시연"을 쓰지 않습니다.
+ * 날짜: 2026-12-06
+ * 기능: 정산 운영 화면의 날짜별 단계 버튼을 날짜와 단계 순서대로 한 서버에서만 실행하게 하고, 시작일과 진행 상태, 날짜별 지급 처리 구간을 관리하며 화면에 보이는 안내 문구에 "시연"을 쓰지 않습니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+import com.woori.wooriduri.external.dto.DemoPayoutWindowResponse;
 import com.woori.wooriduri.external.dto.DemoProgressResponse;
 import com.woori.wooriduri.external.dto.DemoProgressResponse.Completed;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -121,6 +122,35 @@ public class DemoFlowService {
             }
             date = date.plusDays(1);
         }
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-06
+     * 기능: 고른 업무일의 지급 처리 구간을 돌려줍니다. 날짜 버튼으로 진행 중이면 그날 ③ 정산 완료 뒤부터 ④ 지급 완료까지,
+     *       자동 처리 중이면 한국 날짜 하루를 씁니다. 지난 날짜를 오늘 누르는 경우에도 그날 처리분만 묶기 위해서입니다.
+     *       ③ 정산은 끝났고 ④ 지급이 아직 안 끝났으면 지금 시각까지를 구간으로 돌려줘, 지급 중 건수가 늘어나는 것을 볼 수 있게 합니다.
+     */
+    public DemoPayoutWindowResponse payoutWindow(LocalDate date) {
+        if (!checksOrder) {
+            var from = date.atStartOfDay(BUSINESS_ZONE).toInstant();
+            return new DemoPayoutWindowResponse(date, "CALENDAR_DAY", from.toString(),
+                date.plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant().toString());
+        }
+        createTables();
+        var times = bank.query("""
+            SELECT step, completed_at FROM wooriduri_demo.progress
+            WHERE business_date = ? AND step IN ('SETTLE', 'PAYOUT')
+            """, (rs, i) -> java.util.Map.entry(rs.getString(1), rs.getObject(2, LocalDateTime.class)), date);
+        var settle = times.stream().filter(t -> "SETTLE".equals(t.getKey())).map(java.util.Map.Entry::getValue).findFirst();
+        var payout = times.stream().filter(t -> "PAYOUT".equals(t.getKey())).map(java.util.Map.Entry::getValue).findFirst();
+        if (settle.isEmpty()) return new DemoPayoutWindowResponse(date, "NOT_RUN", null, null);
+        if (payout.isEmpty()) {
+            return new DemoPayoutWindowResponse(date, "RUNNING", settle.get().toInstant(ZoneOffset.UTC).toString(),
+                java.time.Instant.now().toString());
+        }
+        return new DemoPayoutWindowResponse(date, "PAYOUT_RUN", settle.get().toInstant(ZoneOffset.UTC).toString(),
+            payout.get().toInstant(ZoneOffset.UTC).toString());
     }
 
     /**

@@ -1,10 +1,11 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-05
- * 기능: 정산 운영 화면에 문제 유형별 건수와 유형별 해당 건 목록 조회 API를 제공합니다.
+ * 날짜: 2026-12-06
+ * 기능: 정산 운영 화면에 문제 유형별 건수, 유형별 해당 건 목록(구간 선택 가능), 구간별 지급·환불 처리 결과 조회 API를 제공합니다.
  */
 package com.woori.wooriduri.settlement.controller;
 
+import com.woori.wooriduri.settlement.dto.SettlementProcessedResponse;
 import com.woori.wooriduri.settlement.dto.SettlementIssueListResponse;
 import com.woori.wooriduri.settlement.dto.SettlementIssueSummaryResponse;
 import com.woori.wooriduri.settlement.service.SettlementIssueService;
@@ -28,10 +29,18 @@ public class SettlementIssueController {
         return service.summary();
     }
 
+    /** 구간 처리 결과. 경로가 유형 목록과 겹치지 않게 /processed를 먼저 둔다. */
+    @GetMapping("/processed")
+    public SettlementProcessedResponse processed(@RequestParam String from, @RequestParam String to) {
+        return service.processed(from, to);
+    }
+
     @GetMapping("/{type}")
     public SettlementIssueListResponse list(@PathVariable String type,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size) {
-        return service.list(type, page, size);
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+        return service.list(type, page, size, from, to);
     }
 }
