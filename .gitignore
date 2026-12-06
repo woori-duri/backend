@@ -85,5 +85,9 @@ Desktop.ini
 .env-*
 *.sql.gz
 *.dump
-*.pem.aws/
-*.sh 
+*.pem
+.aws/
+.ssh/
+
+# Temporarily exclude monitoring work in progress.
+/monitoring/
