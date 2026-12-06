@@ -37,7 +37,8 @@ public class SettlementScheduleService {
         this.clock = clock;
     }
 
-    record Schedule(LocalDate date, LocalDateTime utcTime) {}
+    // 담당자: 최종관 / 날짜: 2026-12-06 / 기능: 도입 전 체험(regist)이 같은 지급일 규칙을 쓰도록 계산 결과 타입을 공개합니다.
+    public record Schedule(LocalDate date, LocalDateTime utcTime) {}
 
     /**
      * 담당자: 김다윤
@@ -47,10 +48,10 @@ public class SettlementScheduleService {
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-06
-     * 기능: 달력일·0일 계약도 계산한 지급일이 주말·계약 휴일이면 다음 영업일로 미룹니다.
+     * 기능: 달력일·0일 계약도 계산한 지급일이 주말·계약 휴일이면 다음 영업일로 미룹니다. 도입 전 체험 계산도 같은 규칙을 쓰도록 공개합니다.
      * 이유: 달력일 계약에서 토·일 지급일이 생겨 은행이 주말에 송금하던 문제를 막습니다.
      */
-    static Schedule calculate(LocalDateTime qualifiedAt, String cycle) {
+    public static Schedule calculate(LocalDateTime qualifiedAt, String cycle) {
         if (qualifiedAt == null) throw new IllegalArgumentException("QUALIFIED_AT_MISSING");
         try {
             var rule = JSON.readTree(cycle);

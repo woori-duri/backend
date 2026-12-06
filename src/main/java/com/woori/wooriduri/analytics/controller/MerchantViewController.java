@@ -34,9 +34,10 @@ public class MerchantViewController {
     @GetMapping("/settlements")
     public MerchantSettlementListResponse settlements(HttpServletRequest request,
                                                       @RequestParam(defaultValue = "ALL") String status,
+                                                      @RequestParam(required = false) String q,
                                                       @RequestParam(defaultValue = "0") int page,
                                                       @RequestParam(defaultValue = "20") int size) {
-        return service.settlements(merchantId(request), status, page, size);
+        return service.settlements(merchantId(request), status, q, page, size);
     }
 
     @GetMapping("/statements")

@@ -101,6 +101,9 @@ class PlatformViewServiceTest {
         assertEquals(1, secondPaid.items().size());
         assertEquals(2, secondPaid.items().get(0).itemId());
 
+        var searched = service.transactions(1015L, "ALL", "ORD-3", 0, 20);
+        assertEquals(1, searched.total());
+        assertEquals("DUE", searched.items().get(0).status());
         assertThrows(ResponseStatusException.class, () -> service.transactions(1015L, "DROP", 0, 20));
         assertThrows(ResponseStatusException.class, () -> service.transactions(1015L, "ALL", 0, 51));
         assertThrows(ResponseStatusException.class, () -> service.transactions(1015L, "ALL", -1, 20));
