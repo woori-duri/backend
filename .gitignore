@@ -85,6 +85,5 @@ Desktop.ini
 .env-*
 *.sql.gz
 *.dump
-*.pem
-.aws/
-.ssh/
+*.pem.aws/
+*.sh 
