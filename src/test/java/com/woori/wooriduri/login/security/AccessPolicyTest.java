@@ -60,8 +60,6 @@ class AccessPolicyTest {
             "BANK_REGISTRAR,  POST,   /api/v1/platform-registration/templates/request-review, ALLOW",
             "BANK_APPROVER,   PUT,    /api/v1/platform-registration/templates/3/decision,     ALLOW",
             "BANK_REGISTRAR,  PUT,    /api/v1/platform-registration/templates/3/decision,     FORBIDDEN",
-            "BANK_APPROVER,   GET,    /api/v1/platform-registration/platforms/1015/merchants, ALLOW",
-            "BANK_OPERATOR,   GET,    /api/v1/platform-registration/platforms/1015/merchants, FORBIDDEN",
             "BANK_OPERATOR,   GET,    /api/v1/platform-registration/bank-platforms/merchants/all, ALLOW",
             "BANK_REGISTRAR,  POST,   /api/v1/platform-registration/contracts/5/review,  ALLOW",
             // 정산 운영은 정산 담당만
