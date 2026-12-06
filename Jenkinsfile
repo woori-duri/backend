@@ -60,7 +60,14 @@ pipeline {
             steps {
                 script {
                     def revision = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
-                    def mainRevision = sh(script: 'git ls-remote origin refs/heads/main', returnStdout: true).trim().tokenize()[0]
+                    def mainRevision
+                    // SCM checkout credentials are not inherited by shell Git commands.
+                    withCredentials([gitUsernamePassword(
+                        credentialsId: scm.userRemoteConfigs[0].credentialsId,
+                        gitToolName: 'Default'
+                    )]) {
+                        mainRevision = sh(script: 'git ls-remote origin refs/heads/main', returnStdout: true).trim().tokenize()[0]
+                    }
                     if (revision != mainRevision) {
                         error('현재 빌드가 최신 main이 아니므로 배포를 중단합니다.')
                     }
