@@ -1,11 +1,12 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 로그인한 플랫폼 또는 입점사의 정산 항목만 모아 요약, 날짜별 흐름, 입점사별 현황, 다가오는 지급, 주문 목록을 만듭니다.
+ * 기능: 로그인한 플랫폼 또는 입점사의 정산 항목만 모아 요약, 날짜별 흐름, 입점사별 현황, 다가오는 지급, 주문 목록과 전체 주문별 진행 상태(입점사는 정산 계산 내역 포함)를 만듭니다.
  */
 package com.woori.wooriduri.analytics.service;
 
 import com.woori.wooriduri.analytics.dto.DashboardDay;
+import com.woori.wooriduri.analytics.dto.MerchantSettlementListResponse;
 import com.woori.wooriduri.analytics.dto.ParticipantDashboardResponse;
 import com.woori.wooriduri.analytics.dto.ParticipantDashboardResponse.MerchantRow;
 import com.woori.wooriduri.analytics.dto.ParticipantDashboardResponse.OrderRow;
@@ -62,6 +63,38 @@ public class ParticipantDashboardService {
         var merchant = repository.merchant(merchantId).orElseThrow(this::forbidden);
         var platform = repository.platform(merchant.platformId()).orElseThrow(this::forbidden);
         return build(platform, merchant, repository.items(platform.platformId(), merchantId));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-06
+     * 기능: 그 플랫폼 소속 정산 항목 전체를 최근 주문 순으로 주문별 진행 상태(지급 완료·지급일 대기·이용 전·보류·계산 중)와 함께 돌려줍니다.
+     */
+    public List<OrderRow> platformOrders(long platformId) {
+        var cal = calendar.calendar();
+        return repository.items(platformId, null).stream().map(i -> row(i, cal)).toList();
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-06
+     * 기능: 한 입점사의 정산 항목 전체를 최근 주문 순으로 진행 상태와 계산 내역(기준액·할인·PG 수수료·플랫폼 수수료·판매대금)과 함께 돌려줍니다.
+     */
+    public List<MerchantSettlementListResponse.Row> merchantSettlements(long platformId, long merchantId) {
+        var cal = calendar.calendar();
+        return repository.items(platformId, merchantId).stream().map(i -> {
+            boolean calculated = i.settlementAmount() != null;
+            return new MerchantSettlementListResponse.Row(i.itemId(), i.orderId(),
+                BusinessCalendarService.koreanDate(i.orderedAt()), BusinessCalendarService.koreanDate(i.serviceCompletedAt()),
+                i.orderAmount().toPlainString(), calculated ? plain(i.settlementBase()) : null,
+                calculated ? plain(i.discount()) : null, calculated ? plain(i.pgFee()) : null, platformFee(i),
+                calculated ? i.settlementAmount().toPlainString() : null, i.scheduledPayoutDate(),
+                paid(i) ? paidDay(i, cal) : null, status(i), held(i) ? holdReason(i) : null);
+        }).toList();
+    }
+
+    private static String plain(BigDecimal value) {
+        return (value == null ? BigDecimal.ZERO : value).toPlainString();
     }
 
     private ParticipantDashboardResponse build(DashboardRepository.Platform platform, DashboardRepository.Merchant merchant,
@@ -130,12 +163,24 @@ public class ParticipantDashboardService {
     }
 
     private OrderRow row(Item i, BusinessCalendarService.Calendar cal) {
-        String status = paid(i) ? "PAID" : held(i) ? "HELD" : waitingUsage(i) ? "WAITING_USAGE" : due(i) ? "DUE" : "PENDING";
+        String status = status(i);
         boolean orderAmount = i.settlementAmount() == null;
         return new OrderRow(i.itemId(), i.orderId(), i.merchantName(), BusinessCalendarService.koreanDate(i.orderedAt()),
             BusinessCalendarService.koreanDate(i.serviceCompletedAt()),
             (orderAmount ? i.orderAmount() : i.settlementAmount()).toPlainString(), orderAmount,
-            i.scheduledPayoutDate(), paid(i) ? paidDay(i, cal) : null, status, held(i) ? holdReason(i) : null);
+            i.scheduledPayoutDate(), paid(i) ? paidDay(i, cal) : null, status, held(i) ? holdReason(i) : null,
+            platformFee(i));
+    }
+
+    private String status(Item i) {
+        return paid(i) ? "PAID" : held(i) ? "HELD" : waitingUsage(i) ? "WAITING_USAGE" : due(i) ? "DUE" : "PENDING";
+    }
+
+    /** 지급 완료면 플랫폼 계좌로 실제 송금된 수수료, 아니면 계산된 수수료. 정산 계산 전이면 null. */
+    private String platformFee(Item i) {
+        if (paid(i) && i.platformPaidAmount() != null) return i.platformPaidAmount().toPlainString();
+        if (i.settlementAmount() == null || i.platformFee() == null) return null;
+        return i.platformFee().toPlainString();
     }
 
     /** 송금된 시각이 어느 업무일의 ④ 지급 구간에 들었는지로 지급일을 정한다. 구간 밖이면 한국 날짜. */

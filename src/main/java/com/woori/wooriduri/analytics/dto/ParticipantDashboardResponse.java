@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 플랫폼·입점사 대시보드에 보여 줄 자기 소속 정산 요약, 날짜별 흐름, 입점사별 현황, 다가오는 지급, 주문 목록을 담습니다.
+ * 기능: 플랫폼·입점사 대시보드에 보여 줄 자기 소속 정산 요약, 날짜별 흐름, 입점사별 현황, 다가오는 지급, 주문 목록(주문별 플랫폼 수수료 포함)을 담습니다.
  */
 package com.woori.wooriduri.analytics.dto;
 
@@ -24,8 +24,9 @@ public record ParticipantDashboardResponse(String scope, String platformName, St
 
     public record Upcoming(LocalDate date, String merchantName, long count, String amount) {}
 
-    /** status: PAID · DUE · WAITING_USAGE · HELD · PENDING. amountIsOrder면 정산액 계산 전이라 거래 금액입니다. */
+    /** status: PAID · DUE · WAITING_USAGE · HELD · PENDING. amountIsOrder면 정산액 계산 전이라 거래 금액입니다.
+     *  platformFee: 지급 완료면 플랫폼 계좌로 실제 송금된 수수료, 아니면 계산된 수수료, 계산 전이면 null입니다. */
     public record OrderRow(long itemId, String orderId, String merchantName, LocalDate orderedDate,
                            LocalDate usedDate, String amount, boolean amountIsOrder, LocalDate payoutDate,
-                           LocalDate paidDate, String status, String reason) {}
+                           LocalDate paidDate, String status, String reason, String platformFee) {}
 }

@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 플랫폼 입점사 관리·정산 명세가 소속 없는 요청을 막고, 계약 수수료율·지급 규칙 문장과 업무일별 명세 합계를 바르게 만드는지 검증합니다.
+ * 기능: 플랫폼 거래·정산·입점사 관리·정산 명세가 소속 없는 요청을 막고, 계약 수수료율·지급 규칙 문장, 업무일별 명세 합계, 상태별 거래 건수·금액과 페이지를 바르게 만드는지 검증합니다.
  */
 package com.woori.wooriduri.analytics.service;
 
@@ -14,6 +14,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.woori.wooriduri.analytics.dto.ParticipantDashboardResponse.OrderRow;
 import com.woori.wooriduri.analytics.repository.DashboardRepository;
 import com.woori.wooriduri.analytics.repository.PlatformViewRepository;
 import java.math.BigDecimal;
@@ -35,6 +36,8 @@ class PlatformViewServiceTest {
     void requestWithoutPlatformIsForbiddenAndReadsNothing() {
         assertThrows(ResponseStatusException.class, () -> service.merchants(null));
         assertThrows(ResponseStatusException.class, () -> service.statements(null));
+        assertThrows(ResponseStatusException.class, () -> service.transactions(null, "ALL", 0, 20));
+        verify(participant, never()).platformOrders(anyLong());
         verify(repository, never()).merchants(anyLong());
         verify(repository, never()).paidByMerchant(anyLong(), any(), any());
     }
@@ -73,6 +76,41 @@ class PlatformViewServiceTest {
         assertEquals("105", s.platformFeeAmount());
         assertEquals("1395", s.sellerAmount());
         assertEquals(2, s.merchants().size());
+    }
+
+    @Test
+    void transactionsCountEveryStatusAndPageTheChosenOne() {
+        when(dashboard.platform(1015L)).thenReturn(Optional.of(new DashboardRepository.Platform(1015, "PLT-AIR-001", "누리항공")));
+        when(participant.platformOrders(1015L)).thenReturn(List.of(
+            order(1, "PAID", "1000"), order(2, "PAID", "500"), order(3, "DUE", "300"), order(4, "HELD", "200")));
+
+        var all = service.transactions(1015L, "ALL", 0, 20);
+        assertEquals(4, all.total());
+        assertEquals("ALL", all.counts().get(0).status());
+        assertEquals("2000", all.counts().get(0).amount());
+        var paid = all.counts().stream().filter(c -> c.status().equals("PAID")).findFirst().orElseThrow();
+        assertEquals(2, paid.count());
+        assertEquals("1500", paid.amount());
+        assertEquals("150", paid.platformFee());
+        assertEquals("180", all.counts().get(0).platformFee());
+        assertEquals(0, all.counts().stream().filter(c -> c.status().equals("WAITING_USAGE")).findFirst()
+            .orElseThrow().count());
+
+        var secondPaid = service.transactions(1015L, "PAID", 1, 1);
+        assertEquals(2, secondPaid.total());
+        assertEquals(1, secondPaid.items().size());
+        assertEquals(2, secondPaid.items().get(0).itemId());
+
+        assertThrows(ResponseStatusException.class, () -> service.transactions(1015L, "DROP", 0, 20));
+        assertThrows(ResponseStatusException.class, () -> service.transactions(1015L, "ALL", 0, 51));
+        assertThrows(ResponseStatusException.class, () -> service.transactions(1015L, "ALL", -1, 20));
+    }
+
+    private static OrderRow order(long itemId, String status, String amount) {
+        var date = LocalDate.of(2026, 12, 1);
+        return new OrderRow(itemId, "ORD-" + itemId, "입점사", date, date, amount, false, date,
+            "PAID".equals(status) ? date : null, status, "HELD".equals(status) ? "은행 확인 중" : null,
+            "HELD".equals(status) ? null : String.valueOf(Long.parseLong(amount) / 10));
     }
 
     private static PlatformViewRepository.PaidLine line(long merchantId, long count, String base, String fee, String seller) {

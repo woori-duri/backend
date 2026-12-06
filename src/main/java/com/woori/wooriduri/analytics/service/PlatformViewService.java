@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 로그인한 플랫폼 소속 입점사 목록(계좌 확인·계약 조건·정산 현황)과 업무일별 정산 명세를 만들어 돌려줍니다.
+ * 기능: 로그인한 플랫폼 소속 입점사 목록(계좌 확인·계약 조건·정산 현황), 업무일별 정산 명세, 주문별 정산 진행 목록을 만들어 돌려줍니다.
  */
 package com.woori.wooriduri.analytics.service;
 
@@ -9,6 +9,7 @@ import com.woori.wooriduri.analytics.dto.ParticipantDashboardResponse;
 import com.woori.wooriduri.analytics.dto.PlatformMerchantListResponse;
 import com.woori.wooriduri.analytics.dto.PlatformStatementItemsResponse;
 import com.woori.wooriduri.analytics.dto.PlatformStatementListResponse;
+import com.woori.wooriduri.analytics.dto.PlatformTransactionListResponse;
 import com.woori.wooriduri.analytics.repository.DashboardRepository;
 import com.woori.wooriduri.analytics.repository.PlatformViewRepository;
 import java.math.BigDecimal;
@@ -33,6 +34,8 @@ import tools.jackson.databind.json.JsonMapper;
 public class PlatformViewService {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final int MAX_PAGE_SIZE = 50;
+    /** 거래·정산 화면의 상태 순서. OrderRow.status 값과 같습니다. */
+    private static final List<String> STATUSES = List.of("PAID", "DUE", "PENDING", "WAITING_USAGE", "HELD");
     private static final Map<String, String> EVENTS = Map.of(
         "FLIGHT_COMPLETED", "탑승 완료",
         "DELIVERY_COMPLETED", "배송 완료",
@@ -118,12 +121,43 @@ public class PlatformViewService {
         if (day.isEmpty()) return new PlatformStatementItemsResponse(date, List.of(), page, size, 0);
         LocalDateTime from = day.get().from();
         LocalDateTime to = day.get().to();
-        var items = repository.paidItems(platformId, from, to, page, size).stream()
+        var items = repository.paidItems(platformId, null, from, to, page, size).stream()
             .map(i -> new PlatformStatementItemsResponse.Item(i.itemId(), i.orderId(), i.merchantName(),
                 koreanDate(i.usedAt()), i.base().toPlainString(), i.platformFee().toPlainString(),
                 i.seller().toPlainString(), i.paidAt() == null ? null : i.paidAt().toInstant(ZoneOffset.UTC).toString()))
             .toList();
-        return new PlatformStatementItemsResponse(date, items, page, size, repository.paidItemCount(platformId, from, to));
+        return new PlatformStatementItemsResponse(date, items, page, size, repository.paidItemCount(platformId, null, from, to));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-06
+     * 기능: 소속 주문 전체의 상태별 건수·금액·플랫폼 수수료를 세고, 고른 상태(ALL이면 전체)의 주문별 정산 진행을 최근 주문 순으로 한 페이지 돌려줍니다.
+     */
+    public PlatformTransactionListResponse transactions(Long platformId, String status, int page, int size) {
+        var platform = platform(platformId);
+        if (page < 0 || size < 1 || size > MAX_PAGE_SIZE) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "page는 0 이상, size는 1~50이어야 합니다.");
+        }
+        if (!"ALL".equals(status) && !STATUSES.contains(status)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "status를 확인해 주세요.");
+        }
+        var rows = participant.platformOrders(platform.platformId());
+        var counts = new ArrayList<PlatformTransactionListResponse.StatusCount>();
+        counts.add(count("ALL", rows));
+        for (String s : STATUSES) counts.add(count(s, rows.stream().filter(r -> s.equals(r.status())).toList()));
+        var chosen = "ALL".equals(status) ? rows : rows.stream().filter(r -> status.equals(r.status())).toList();
+        var items = chosen.stream().skip((long) page * size).limit(size).toList();
+        return new PlatformTransactionListResponse(platform.name(), status, counts, items, page, size, chosen.size(),
+            calendar.now());
+    }
+
+    private static PlatformTransactionListResponse.StatusCount count(String status,
+                                                                     List<ParticipantDashboardResponse.OrderRow> rows) {
+        return new PlatformTransactionListResponse.StatusCount(status, rows.size(), rows.stream()
+            .map(r -> new BigDecimal(r.amount())).reduce(BigDecimal.ZERO, BigDecimal::add).toPlainString(),
+            rows.stream().map(ParticipantDashboardResponse.OrderRow::platformFee).filter(Objects::nonNull)
+                .map(BigDecimal::new).reduce(BigDecimal.ZERO, BigDecimal::add).toPlainString());
     }
 
     private DashboardRepository.Platform platform(Long platformId) {

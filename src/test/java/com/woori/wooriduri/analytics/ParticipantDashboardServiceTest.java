@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 플랫폼·입점사 대시보드가 세션 소속만 조회하고 지급 완료·지급일 대기·이용 전·보류를 올바르게 나누는지 검증합니다.
+ * 기능: 플랫폼·입점사 대시보드가 세션 소속만 조회하고 지급 완료·지급일 대기·이용 전·보류를 올바르게 나누며 주문별 플랫폼 수수료를 바르게 붙이는지 검증합니다.
  */
 package com.woori.wooriduri.analytics;
 
@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.woori.wooriduri.analytics.dto.ParticipantDashboardResponse;
 import com.woori.wooriduri.analytics.repository.DashboardRepository;
 import com.woori.wooriduri.analytics.repository.DashboardRepository.Item;
 import com.woori.wooriduri.analytics.service.BusinessCalendarService;
@@ -53,7 +54,10 @@ class ParticipantDashboardServiceTest {
         return new Item(id, 10045, "누리항공 3사업부", eligibility, reason, approval, payout,
             approval.equals("APPROVED") ? BigDecimal.valueOf(1000 * id) : null, BigDecimal.valueOf(5000),
             "ORD-" + id, LocalDateTime.of(2026, 11, 30, 3, 0), null, payoutStatus, sellerCheck, paidAt,
-            paidAt == null ? null : BigDecimal.valueOf(1000 * id));
+            paidAt == null ? null : BigDecimal.valueOf(1000 * id),
+            approval.equals("APPROVED") ? BigDecimal.valueOf(70 * id) : null,
+            paidAt == null ? null : BigDecimal.valueOf(70 * id),
+            approval.equals("APPROVED") ? BigDecimal.valueOf(1070 * id) : null, BigDecimal.ZERO, BigDecimal.ZERO);
     }
 
     @Test void merchantSeesOnlyOwnItemsAndStatusesAreSplit() {
@@ -73,6 +77,12 @@ class ParticipantDashboardServiceTest {
         assertEquals("HELD", held.status());
         assertEquals("입점사 정산 계좌 확인 필요", held.reason());
         assertTrue(result.orders().stream().anyMatch(o -> o.status().equals("WAITING_USAGE") && o.amountIsOrder()));
+        // 플랫폼 수수료: 지급 완료는 실제 송금액, 승인 건은 계산액, 계산 전(이용 전)은 없음
+        var fee = result.orders().stream().collect(java.util.stream.Collectors.toMap(
+            ParticipantDashboardResponse.OrderRow::itemId, o -> String.valueOf(o.platformFee())));
+        assertEquals("70", fee.get(1L));
+        assertEquals("140", fee.get(2L));
+        assertEquals("null", fee.get(3L));
     }
 
     @Test void accountWithoutAffiliationIsRejected() {

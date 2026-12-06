@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 대시보드에 필요한 정산 항목·지급·환불·PG 결제 현황을 은행 DB에서 읽기 전용으로 조회합니다.
+ * 기능: 대시보드에 필요한 정산 항목·지급(입점사·플랫폼 수수료 송금)·환불·PG 결제 현황을 은행 DB에서 읽기 전용으로 조회합니다.
  */
 package com.woori.wooriduri.analytics.repository;
 
@@ -42,7 +42,9 @@ public class DashboardRepository {
                        String eligibilityReason, String approvalStatus, LocalDate scheduledPayoutDate,
                        BigDecimal settlementAmount, BigDecimal orderAmount, String orderId,
                        LocalDateTime orderedAt, LocalDateTime serviceCompletedAt, String payoutStatus,
-                       String sellerCheckStatus, LocalDateTime paidAt, BigDecimal paidAmount) {}
+                       String sellerCheckStatus, LocalDateTime paidAt, BigDecimal paidAmount,
+                       BigDecimal platformFee, BigDecimal platformPaidAmount, BigDecimal settlementBase,
+                       BigDecimal discount, BigDecimal pgFee) {}
 
     private final JdbcTemplate bank;
 
@@ -114,7 +116,7 @@ public class DashboardRepository {
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-06
-     * 기능: 한 플랫폼(입점사를 주면 그 입점사만)의 정산 항목을 주문·지급 점검·송금 결과와 함께 읽습니다.
+     * 기능: 한 플랫폼(입점사를 주면 그 입점사만)의 정산 항목을 주문·지급 점검·입점사 송금 결과·정산 계산 내역(기준액·할인·PG 수수료·플랫폼 수수료)과 함께 읽습니다.
      */
     public List<Item> items(long platformId, Long merchantId) {
         var args = new ArrayList<Object>(List.of(platformId));
@@ -128,7 +130,9 @@ public class DashboardRepository {
                    i.eligibility_reason, i.approval_status, i.scheduled_payout_date, i.seller_settlement_amount,
                    o.order_amount_krw - o.canceled_amount_krw AS order_amount, o.order_id, o.ordered_at,
                    o.service_completed_at, pc.payout_status, pc.seller_check_status,
-                   paid.completed_at AS paid_at, paid.amount AS paid_amount
+                   paid.completed_at AS paid_at, paid.amount AS paid_amount,
+                   i.platform_fee_amount, platform_paid.amount AS platform_paid_amount,
+                   i.settlement_base_amount, i.seller_discount_burden_amount, i.seller_pg_fee_burden_amount
             FROM bank_settlement_db.seller_settlement_items i
             JOIN bank_settlement_db.settlement_request r ON r.request_id = i.request_id
             LEFT JOIN bank_settlement_db.merchant m ON m.merchant_id = i.merchant_id
@@ -141,6 +145,12 @@ public class DashboardRepository {
                        WHERE pi.recipient_type = 'MERCHANT' AND pi.status = 'PAID'
                        GROUP BY pi.seller_settlement_item_id) paid
                    ON paid.seller_settlement_item_id = i.seller_settlement_item_id
+            LEFT JOIN (SELECT pi.seller_settlement_item_id, SUM(t.amount) amount
+                       FROM bank_settlement_db.settlement_payout_instruction pi
+                       JOIN bank_core_db.core_transfer t ON t.payout_id = pi.payout_id AND t.status = 'SUCCEEDED'
+                       WHERE pi.recipient_type = 'PLATFORM' AND pi.status = 'PAID'
+                       GROUP BY pi.seller_settlement_item_id) platform_paid
+                   ON platform_paid.seller_settlement_item_id = i.seller_settlement_item_id
             WHERE r.platform_id = ?""" + merchant + " ORDER BY o.ordered_at DESC, i.seller_settlement_item_id DESC",
             DashboardRepository::item, args.toArray());
     }
@@ -149,7 +159,9 @@ public class DashboardRepository {
         return new Item(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getString(5),
             rs.getString(6), rs.getObject(7, LocalDate.class), rs.getBigDecimal(8), rs.getBigDecimal(9),
             rs.getString(10), rs.getObject(11, LocalDateTime.class), rs.getObject(12, LocalDateTime.class),
-            rs.getString(13), rs.getString(14), rs.getObject(15, LocalDateTime.class), rs.getBigDecimal(16));
+            rs.getString(13), rs.getString(14), rs.getObject(15, LocalDateTime.class), rs.getBigDecimal(16),
+            rs.getBigDecimal(17), rs.getBigDecimal(18), rs.getBigDecimal(19), rs.getBigDecimal(20),
+            rs.getBigDecimal(21));
     }
 
     /** UTC 구간 [from, to) 안에 주문한 건(취소 금액 제외)과 그중 서비스 이용이 끝난 건. merchantCode가 있으면 그 입점사만. */

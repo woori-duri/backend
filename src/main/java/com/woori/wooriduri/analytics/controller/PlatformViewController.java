@@ -1,13 +1,14 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 플랫폼 운영자의 입점사 관리·정산 명세 조회 API를 제공합니다. 플랫폼 번호는 로그인 세션에서만 꺼냅니다.
+ * 기능: 플랫폼 운영자의 거래·정산(주문별 정산 진행)·입점사 관리·정산 명세 조회 API를 제공합니다. 플랫폼 번호는 로그인 세션에서만 꺼냅니다.
  */
 package com.woori.wooriduri.analytics.controller;
 
 import com.woori.wooriduri.analytics.dto.PlatformMerchantListResponse;
 import com.woori.wooriduri.analytics.dto.PlatformStatementItemsResponse;
 import com.woori.wooriduri.analytics.dto.PlatformStatementListResponse;
+import com.woori.wooriduri.analytics.dto.PlatformTransactionListResponse;
 import com.woori.wooriduri.analytics.service.PlatformViewService;
 import com.woori.wooriduri.login.security.LoginPrincipal;
 import jakarta.servlet.http.HttpServletRequest;
@@ -33,6 +34,14 @@ public class PlatformViewController {
     @GetMapping("/merchants")
     public PlatformMerchantListResponse merchants(HttpServletRequest request) {
         return service.merchants(platformId(request));
+    }
+
+    @GetMapping("/transactions")
+    public PlatformTransactionListResponse transactions(HttpServletRequest request,
+                                                        @RequestParam(defaultValue = "ALL") String status,
+                                                        @RequestParam(defaultValue = "0") int page,
+                                                        @RequestParam(defaultValue = "20") int size) {
+        return service.transactions(platformId(request), status, page, size);
     }
 
     @GetMapping("/statements")
