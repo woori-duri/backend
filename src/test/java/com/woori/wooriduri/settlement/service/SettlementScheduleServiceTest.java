@@ -23,12 +23,34 @@ class SettlementScheduleServiceTest {
             """.formatted(days,basis,holidays);
     }
 
-    @Test void calendarDaysStartFromKoreanDateAndIgnoreHolidays() {
-        // UTC 금요일 16시는 한국 토요일 01시입니다.
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-06
+     * 기능: 달력일로 센 지급일이 일요일·휴일이면 다음 영업일(월요일)로 미뤄지는지 검증합니다.
+     */
+    @Test void calendarDaysStartFromKoreanDateAndMoveOffWeekend() {
+        // UTC 금요일 16시는 한국 토요일 01시입니다. 1일 뒤는 일요일이라 월요일로 미룹니다.
         var result=SettlementScheduleService.calculate(LocalDateTime.of(2026,12,4,16,0),
             cycle(1,"CALENDAR_DAY","[\"2026-12-06\"]"));
-        assertEquals(LocalDate.of(2026,12,6),result.date());
-        assertEquals(LocalDateTime.of(2026,12,6,1,0),result.utcTime());
+        assertEquals(LocalDate.of(2026,12,7),result.date());
+        assertEquals(LocalDateTime.of(2026,12,7,1,0),result.utcTime());
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-06
+     * 기능: 달력일 지급일이 토요일이거나 월요일이 계약 휴일이면 다음 영업일로 미뤄지는지 검증합니다.
+     */
+    @Test void calendarDaysLandingOnSaturdayOrHolidayMoveToNextBusinessDay() {
+        // 한국 12/3(목) + 2일 = 12/5(토) → 12/7(월)
+        assertEquals(LocalDate.of(2026,12,7),SettlementScheduleService.calculate(
+            LocalDateTime.of(2026,12,3,3,0),cycle(2,"CALENDAR_DAY","[]")).date());
+        // 월요일이 계약 휴일이면 화요일
+        assertEquals(LocalDate.of(2026,12,8),SettlementScheduleService.calculate(
+            LocalDateTime.of(2026,12,3,3,0),cycle(2,"CALENDAR_DAY","[\"2026-12-07\"]")).date());
+        // 평일이면 그대로
+        assertEquals(LocalDate.of(2026,12,4),SettlementScheduleService.calculate(
+            LocalDateTime.of(2026,12,3,3,0),cycle(1,"CALENDAR_DAY","[]")).date());
     }
 
     @Test void businessDaysSkipWeekendAndContractHolidays() {
@@ -37,11 +59,20 @@ class SettlementScheduleServiceTest {
         assertEquals(LocalDate.of(2026,12,9),result.date());
     }
 
-    @Test void zeroDaysKeepTheSameDateEvenOnWeekendAndPastTime() {
-        var result=SettlementScheduleService.calculate(LocalDateTime.of(2026,12,5,8,0),
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-06
+     * 기능: 0일 계약도 자격 날짜가 주말이면 다음 영업일로 미루고, 평일이면 지난 시각이어도 같은 날을 유지하는지 검증합니다.
+     */
+    @Test void zeroDaysMoveOffWeekendAndKeepWeekdayEvenForPastTime() {
+        var weekend=SettlementScheduleService.calculate(LocalDateTime.of(2026,12,5,8,0),
             cycle(0,"BUSINESS_DAY","[\"2026-12-05\"]"));
-        assertEquals(LocalDate.of(2026,12,5),result.date());
-        assertEquals(LocalDateTime.of(2026,12,5,1,0),result.utcTime());
+        assertEquals(LocalDate.of(2026,12,7),weekend.date());
+        assertEquals(LocalDateTime.of(2026,12,7,1,0),weekend.utcTime());
+        var weekday=SettlementScheduleService.calculate(LocalDateTime.of(2026,12,4,8,0),
+            cycle(0,"CALENDAR_DAY","[]"));
+        assertEquals(LocalDate.of(2026,12,4),weekday.date());
+        assertEquals(LocalDateTime.of(2026,12,4,1,0),weekday.utcTime());
     }
 
     @Test void handlesMonthYearAndLeapDayBoundaries() {

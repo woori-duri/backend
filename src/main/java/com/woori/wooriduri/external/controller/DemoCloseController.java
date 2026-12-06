@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-05
- * 기능: 정산 운영 화면의 단계별 버튼이 PG 마감, 대외계 수집, 정산, 지급을 날짜 순서대로 즉시 실행하도록 받고 진행 상태와 날짜별 입금을 돌려줍니다.
+ * 날짜: 2026-12-06
+ * 기능: 정산 운영 화면의 단계별 버튼이 PG 마감, 대외계 수집, 정산, 지급을 날짜 순서대로 즉시 실행하도록 받고 진행 상태와 날짜별 입금, 날짜별 지급 처리 구간을 돌려줍니다.
  */
 package com.woori.wooriduri.external.controller;
 
@@ -13,6 +13,7 @@ import java.time.ZoneId;
 import com.woori.wooriduri.external.dto.DemoDayRequest;
 import com.woori.wooriduri.external.dto.DemoDepositResponse;
 import com.woori.wooriduri.external.dto.DemoPayoutResponse;
+import com.woori.wooriduri.external.dto.DemoPayoutWindowResponse;
 import com.woori.wooriduri.external.dto.DemoProgressResponse;
 import com.woori.wooriduri.external.dto.DemoSettleResponse;
 import com.woori.wooriduri.external.dto.DemoStartRequest;
@@ -71,6 +72,12 @@ public class DemoCloseController {
     }
 
     /** date는 입금한 날이 아니라 고객이 결제한 날이다. */
+    /** 고른 날짜의 지급 처리 구간. 화면은 이 구간으로 그날 지급·환불 건만 조회한다. */
+    @GetMapping("/payout-window")
+    public DemoPayoutWindowResponse payoutWindow(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        return flow.payoutWindow(date);
+    }
+
     @GetMapping("/deposits")
     public DemoDepositResponse deposits(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
         return deposits.find(date);

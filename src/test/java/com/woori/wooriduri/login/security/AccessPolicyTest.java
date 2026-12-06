@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-05
- * 기능: 역할별로 대표 API의 허용·로그인 필요(401)·권한 없음(403) 판정이 규칙표대로 나오는지 검증합니다.
+ * 날짜: 2026-12-06
+ * 기능: 역할별로 대표 API(권한별 대시보드, 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌 포함)의 허용·로그인 필요(401)·권한 없음(403) 판정이 규칙표대로 나오는지 검증합니다.
  */
 package com.woori.wooriduri.login.security;
 
@@ -82,7 +82,30 @@ class AccessPolicyTest {
             "SETTLEMENT_INTERNAL, POST, /api/core/transfers/9/retry,                     ALLOW",
             "BANK_OPERATOR,   GET,    /api/core/transfers/by-instruction,                FORBIDDEN",
             "SIMULATED_BANK_ADAPTER, POST, /api/core/deposits,                           ALLOW",
-            // 플랫폼·입점사 사장님은 아직 쓸 API가 없음
+            // 권한별 대시보드: 자기 역할 대시보드만 열림
+            "BANK_OPERATOR,   GET,    /api/analytics/dashboard/settlement,               ALLOW",
+            "BANK_APPROVER,   GET,    /api/analytics/dashboard/settlement,               FORBIDDEN",
+            "BANK_REGISTRAR,  GET,    /api/analytics/dashboard/templates,                ALLOW",
+            "BANK_APPROVER,   GET,    /api/analytics/dashboard/templates,                ALLOW",
+            "BANK_OPERATOR,   GET,    /api/analytics/dashboard/templates,                FORBIDDEN",
+            "PLATFORM,        GET,    /api/analytics/dashboard/platform,                 ALLOW",
+            "MERCHANT,        GET,    /api/analytics/dashboard/platform,                 FORBIDDEN",
+            "MERCHANT,        GET,    /api/analytics/dashboard/merchant,                 ALLOW",
+            "PLATFORM,        GET,    /api/analytics/dashboard/merchant,                 FORBIDDEN",
+            "BANK_OPERATOR,   GET,    /api/analytics/dashboard/platform,                 FORBIDDEN",
+            "SUPER_ADMIN,     GET,    /api/analytics/dashboard/merchant,                 ALLOW",
+            // 플랫폼 운영자 입점사 관리·정산 명세
+            "PLATFORM,        GET,    /api/analytics/platform/merchants,                 ALLOW",
+            "PLATFORM,        GET,    /api/analytics/platform/statements/2026-12-01/items, ALLOW",
+            "MERCHANT,        GET,    /api/analytics/platform/statements,                FORBIDDEN",
+            "BANK_OPERATOR,   GET,    /api/analytics/platform/merchants,                 FORBIDDEN",
+            // 입점자 정산 예정·내역·명세서·지급 계좌
+            "MERCHANT,        GET,    /api/analytics/merchant/settlements,               ALLOW",
+            "MERCHANT,        GET,    /api/analytics/merchant/statements/2026-12-01/items, ALLOW",
+            "MERCHANT,        GET,    /api/analytics/merchant/account,                   ALLOW",
+            "PLATFORM,        GET,    /api/analytics/merchant/settlements,               FORBIDDEN",
+            "BANK_OPERATOR,   GET,    /api/analytics/merchant/account,                   FORBIDDEN",
+            // 플랫폼·입점사는 대시보드 말고 쓸 API가 아직 없음
             "PLATFORM,        GET,    /api/v1/industry-templates,                        FORBIDDEN",
             "PLATFORM,        GET,    /api/settlements/operations,                       FORBIDDEN",
             "MERCHANT,        GET,    /api/core/transfers,                               FORBIDDEN",

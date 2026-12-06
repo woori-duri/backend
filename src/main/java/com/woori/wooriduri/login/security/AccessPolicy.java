@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-05
- * 기능: API별 접근 규칙표를 보관하고, 요청자가 그 API를 쓸 수 있는지(허용·로그인 필요·권한 없음) 판정합니다.
+ * 날짜: 2026-12-06
+ * 기능: API별 접근 규칙표를 보관하고, 요청자가 그 API를 쓸 수 있는지(허용·로그인 필요·권한 없음) 판정합니다. 권한별 대시보드(정산·템플릿·플랫폼·입점사), 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌 규칙을 포함합니다.
  */
 package com.woori.wooriduri.login.security;
 
@@ -22,6 +22,8 @@ public class AccessPolicy {
     static final String REGISTRAR = "BANK_REGISTRAR";
     static final String APPROVER = "BANK_APPROVER";
     static final String OPERATOR = "BANK_OPERATOR";
+    static final String PLATFORM = "PLATFORM";
+    static final String MERCHANT = "MERCHANT";
     // 사람 계정에 주지 않는 내부 시스템 역할. 계정계 컨트롤러의 기존 검사와 같은 이름입니다.
     static final String SETTLEMENT_INTERNAL = "SETTLEMENT_INTERNAL";
     static final String BANK_ADAPTER = "SIMULATED_BANK_ADAPTER";
@@ -68,6 +70,16 @@ public class AccessPolicy {
             AccessRule.of("GET", "/api/settlements/operations/**", ROLES, OPERATOR),
             AccessRule.of("POST", "/api/demo/*", ROLES, OPERATOR),
             AccessRule.of("GET", "/api/demo/*", ROLES, OPERATOR),
+
+            // 권한별 대시보드: 정산 담당은 정산 현황, 플랫폼·입점사는 로그인한 소속 것만(서버가 세션으로 거름).
+            AccessRule.of("GET", "/api/analytics/dashboard/settlement", ROLES, OPERATOR),
+            AccessRule.of("GET", "/api/analytics/dashboard/templates", ROLES, REGISTRAR, APPROVER),
+            AccessRule.of("GET", "/api/analytics/dashboard/platform", ROLES, PLATFORM),
+            AccessRule.of("GET", "/api/analytics/dashboard/merchant", ROLES, MERCHANT),
+            // 플랫폼 운영자 화면(입점사 관리·정산 명세): 로그인한 플랫폼 것만(서버가 세션으로 거름).
+            AccessRule.of("GET", "/api/analytics/platform/**", ROLES, PLATFORM),
+            // 입점자 화면(정산 예정·내역·명세서·지급 계좌): 로그인한 입점사 것만(서버가 세션으로 거름).
+            AccessRule.of("GET", "/api/analytics/merchant/**", ROLES, MERCHANT),
 
             // 리포트: 은행 담당자 3명 모두 조회합니다. analytics 기능의 API가 아직 없어 주소를 미리 잡아 둡니다.
             AccessRule.of("GET", "/api/analytics/**", ROLES, REGISTRAR, APPROVER, OPERATOR),

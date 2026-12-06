@@ -44,6 +44,12 @@ public class SettlementScheduleService {
      * 날짜: 2026-12-03
      * 기능: 한국 자격 날짜 다음 날부터 N일을 세고 영업일은 주말·계약 휴일을 제외합니다.
      */
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-06
+     * 기능: 달력일·0일 계약도 계산한 지급일이 주말·계약 휴일이면 다음 영업일로 미룹니다.
+     * 이유: 달력일 계약에서 토·일 지급일이 생겨 은행이 주말에 송금하던 문제를 막습니다.
+     */
     static Schedule calculate(LocalDateTime qualifiedAt, String cycle) {
         if (qualifiedAt == null) throw new IllegalArgumentException("QUALIFIED_AT_MISSING");
         try {
@@ -76,9 +82,13 @@ public class SettlementScheduleService {
                 while (remaining>0) {
                     date = date.plusDays(1);
                     if (date.isAfter(maximum)) throw new IllegalArgumentException();
-                    if (date.getDayOfWeek()!=DayOfWeek.SATURDAY && date.getDayOfWeek()!=DayOfWeek.SUNDAY
-                            && !holidays.contains(date)) remaining--;
+                    if (isBusinessDay(date,holidays)) remaining--;
                 }
+            }
+            // 은행은 주말·휴일에 송금하지 않으므로 계산한 날이 영업일이 아니면 다음 영업일로 미룹니다.
+            while (!isBusinessDay(date,holidays)) {
+                date = date.plusDays(1);
+                if (date.isAfter(maximum)) throw new IllegalArgumentException();
             }
             LocalDateTime utcTime = date.atTime(time).atZone(KOREA).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
             if (utcTime.getYear()<1000 || utcTime.getYear()>9999) throw new IllegalArgumentException();
@@ -86,6 +96,11 @@ public class SettlementScheduleService {
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("SETTLEMENT_CYCLE_INVALID",e);
         }
+    }
+
+    private static boolean isBusinessDay(LocalDate date, java.util.Set<LocalDate> holidays) {
+        return date.getDayOfWeek()!=DayOfWeek.SATURDAY && date.getDayOfWeek()!=DayOfWeek.SUNDAY
+                && !holidays.contains(date);
     }
 
     /**
