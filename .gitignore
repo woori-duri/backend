@@ -88,3 +88,6 @@ Desktop.ini
 *.pem
 .aws/
 .ssh/
+
+# Temporarily exclude monitoring work in progress.
+/monitoring/
