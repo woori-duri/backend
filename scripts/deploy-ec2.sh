@@ -13,9 +13,10 @@ cd /home/ssm-user/apps/backend
 exec 9>/var/lock/wooriduri-deploy.lock
 flock -n 9 || { echo 'Another deployment is running'; exit 1; }
 test -f .env
+test -f /home/ssm-user/.ssh/wooriduri-github.conf
 test -z "$(runuser -u ssm-user -- git status --porcelain)"
 test "$(runuser -u ssm-user -- git branch --show-current)" = main
-runuser -u ssm-user -- git fetch origin main
+runuser -u ssm-user -- env GIT_SSH_COMMAND='ssh -F /home/ssm-user/.ssh/wooriduri-github.conf -o BatchMode=yes' git fetch origin main
 runuser -u ssm-user -- git merge-base --is-ancestor "$revision" origin/main
 runuser -u ssm-user -- git merge --ff-only "$revision"
 test "$(runuser -u ssm-user -- git rev-parse HEAD)" = "$revision"
