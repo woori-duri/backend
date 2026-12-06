@@ -39,9 +39,10 @@ public class PlatformViewController {
     @GetMapping("/transactions")
     public PlatformTransactionListResponse transactions(HttpServletRequest request,
                                                         @RequestParam(defaultValue = "ALL") String status,
+                                                        @RequestParam(required = false) String q,
                                                         @RequestParam(defaultValue = "0") int page,
                                                         @RequestParam(defaultValue = "20") int size) {
-        return service.transactions(platformId(request), status, page, size);
+        return service.transactions(platformId(request), status, q, page, size);
     }
 
     @GetMapping("/statements")

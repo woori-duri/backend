@@ -132,9 +132,13 @@ public class PlatformViewService {
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-06
-     * 기능: 소속 주문 전체의 상태별 건수·금액·플랫폼 수수료를 세고, 고른 상태(ALL이면 전체)의 주문별 정산 진행을 최근 주문 순으로 한 페이지 돌려줍니다.
+     * 기능: 소속 주문(q가 있으면 주문번호·입점사 이름에 q가 들어간 것만)의 상태별 건수·금액·플랫폼 수수료를 세고, 고른 상태(ALL이면 전체)의 주문별 정산 진행을 최근 주문 순으로 한 페이지 돌려줍니다.
      */
     public PlatformTransactionListResponse transactions(Long platformId, String status, int page, int size) {
+        return transactions(platformId, status, null, page, size);
+    }
+
+    public PlatformTransactionListResponse transactions(Long platformId, String status, String q, int page, int size) {
         var platform = platform(platformId);
         if (page < 0 || size < 1 || size > MAX_PAGE_SIZE) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "page는 0 이상, size는 1~50이어야 합니다.");
@@ -142,7 +146,11 @@ public class PlatformViewService {
         if (!"ALL".equals(status) && !STATUSES.contains(status)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "status를 확인해 주세요.");
         }
-        var rows = participant.platformOrders(platform.platformId());
+        String keyword = q == null ? "" : q.strip().toLowerCase(java.util.Locale.ROOT);
+        var rows = participant.platformOrders(platform.platformId()).stream()
+            .filter(r -> keyword.isEmpty() || r.orderId().toLowerCase(java.util.Locale.ROOT).contains(keyword)
+                || (r.merchantName() != null && r.merchantName().toLowerCase(java.util.Locale.ROOT).contains(keyword)))
+            .toList();
         var counts = new ArrayList<PlatformTransactionListResponse.StatusCount>();
         counts.add(count("ALL", rows));
         for (String s : STATUSES) counts.add(count(s, rows.stream().filter(r -> s.equals(r.status())).toList()));

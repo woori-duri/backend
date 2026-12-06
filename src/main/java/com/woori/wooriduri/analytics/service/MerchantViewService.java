@@ -47,15 +47,22 @@ public class MerchantViewService {
     /**
      * 담당자: 최종관
      * 날짜: 2026-12-06
-     * 기능: 입점사의 상태별 건수·금액을 세고, 고른 상태(ALL이면 전체)의 주문별 정산 계산 내역을 최근 주문 순으로 한 페이지 돌려줍니다.
+     * 기능: 입점사 주문(q가 있으면 주문번호에 q가 들어간 것만)의 상태별 건수·금액을 세고, 고른 상태(ALL이면 전체)의 주문별 정산 계산 내역을 최근 주문 순으로 한 페이지 돌려줍니다.
      */
     public MerchantSettlementListResponse settlements(Long merchantId, String status, int page, int size) {
+        return settlements(merchantId, status, null, page, size);
+    }
+
+    public MerchantSettlementListResponse settlements(Long merchantId, String status, String q, int page, int size) {
         var scope = scope(merchantId);
         checkPage(page, size);
         if (!"ALL".equals(status) && !STATUSES.contains(status)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "status를 확인해 주세요.");
         }
-        var rows = participant.merchantSettlements(scope.platform().platformId(), scope.merchant().merchantId());
+        String keyword = q == null ? "" : q.strip().toLowerCase(java.util.Locale.ROOT);
+        var rows = participant.merchantSettlements(scope.platform().platformId(), scope.merchant().merchantId()).stream()
+            .filter(r -> keyword.isEmpty() || r.orderId().toLowerCase(java.util.Locale.ROOT).contains(keyword))
+            .toList();
         var counts = new ArrayList<MerchantSettlementListResponse.StatusCount>();
         counts.add(count("ALL", rows));
         for (String s : STATUSES) counts.add(count(s, rows.stream().filter(r -> s.equals(r.status())).toList()));

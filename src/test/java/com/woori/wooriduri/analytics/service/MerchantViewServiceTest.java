@@ -63,6 +63,9 @@ class MerchantViewServiceTest {
         var secondPaid = service.settlements(10045L, "PAID", 1, 1);
         assertEquals(2, secondPaid.total());
         assertEquals(2, secondPaid.items().get(0).itemId());
+        var searched = service.settlements(10045L, "ALL", "ord-2", 0, 20);
+        assertEquals(1, searched.total());
+        assertEquals(2, searched.items().get(0).itemId());
         assertThrows(ResponseStatusException.class, () -> service.settlements(10045L, "DROP", 0, 20));
         assertThrows(ResponseStatusException.class, () -> service.settlements(10045L, "ALL", 0, 51));
     }
