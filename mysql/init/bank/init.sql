@@ -369,6 +369,57 @@ CREATE TABLE `bank_settlement_db`.`platform_merchant_contract` (
   CONSTRAINT `chk_platform_merchant_contract_04` CHECK (status IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED','RETIRED'))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
+-- 담당자: 최종관 / 날짜: 2026-12-06
+-- 기능: 입점자·플랫폼이 은행 정산 담당에게 남기는 정산 문의(금액·지연·이의제기·계좌·자료 보완·기타)와 처리 상태·답변을 저장합니다.
+-- 입점자 문의는 merchant_id가 필수이고, 플랫폼 문의는 merchant_id 없이 남길 수 있습니다.
+CREATE TABLE `bank_settlement_db`.`settlement_inquiry` (
+  `inquiry_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `requester_type` VARCHAR(16) NOT NULL DEFAULT 'MERCHANT',
+  `platform_id` BIGINT NOT NULL,
+  `merchant_id` BIGINT NULL,
+  `seller_settlement_item_id` BIGINT NULL,
+  `inquiry_type` VARCHAR(20) NOT NULL,
+  `content` VARCHAR(2000) NOT NULL,
+  `status` VARCHAR(16) NOT NULL DEFAULT 'RECEIVED',
+  `answer` VARCHAR(2000) NULL,
+  `created_by` BIGINT NOT NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  `answered_at` DATETIME(3) NULL,
+  `updated_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`inquiry_id`),
+  KEY `idx_settlement_inquiry_01` (merchant_id,created_at),
+  KEY `idx_settlement_inquiry_02` (status,created_at),
+  KEY `idx_settlement_inquiry_03` (platform_id,requester_type,created_at),
+  CONSTRAINT `chk_settlement_inquiry_01` CHECK (inquiry_type IN ('AMOUNT','DELAY','DISPUTE','ACCOUNT','SUPPLEMENT','OTHER')),
+  CONSTRAINT `chk_settlement_inquiry_02` CHECK (status IN ('RECEIVED','IN_REVIEW','ANSWERED','CLOSED')),
+  CONSTRAINT `chk_settlement_inquiry_03` CHECK (status <> 'ANSWERED' OR answer IS NOT NULL),
+  CONSTRAINT `chk_settlement_inquiry_04` CHECK (requester_type IN ('MERCHANT','PLATFORM')),
+  CONSTRAINT `chk_settlement_inquiry_05` CHECK (requester_type = 'PLATFORM' OR merchant_id IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 담당자: 최종관 / 날짜: 2026-12-06
+-- 기능: 도입 전 체험 화면에서 예비 플랫폼이 남긴 도입 신청(회사·담당자 연락처·체험한 승인 규칙·체험 요약)과 은행 등록 담당의 처리 상태를 저장합니다.
+CREATE TABLE `bank_settlement_db`.`platform_onboarding_request` (
+  `request_id` BIGINT NOT NULL AUTO_INCREMENT,
+  `company_name` VARCHAR(100) NOT NULL,
+  `contact_name` VARCHAR(50) NOT NULL,
+  `contact_email` VARCHAR(254) NOT NULL,
+  `contact_phone` VARCHAR(30) NULL,
+  `industry_id` BIGINT NOT NULL,
+  `template_id` BIGINT NOT NULL,
+  `monthly_order_count` INT NULL,
+  `message` VARCHAR(1000) NULL,
+  `trial_summary` JSON NOT NULL COMMENT '체험 요약: source, weeks, orderCount, orderAmount, sellerAmount, platformFee',
+  `status` VARCHAR(16) NOT NULL DEFAULT 'RECEIVED',
+  `handled_by` BIGINT NULL,
+  `created_at` DATETIME(3) NOT NULL,
+  `updated_at` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`request_id`),
+  KEY `idx_platform_onboarding_request_01` (status,created_at),
+  CONSTRAINT `chk_platform_onboarding_request_01` CHECK (status IN ('RECEIVED','CONTACTED','CLOSED')),
+  CONSTRAINT `chk_platform_onboarding_request_02` CHECK (monthly_order_count IS NULL OR monthly_order_count >= 0)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
 -- 02-analytics-tables.sql
 CREATE TABLE `bank_analytics_db`.`analytics_payment` (
   `payment_record_id` BIGINT NOT NULL,
@@ -1057,6 +1108,32 @@ ALTER TABLE `bank_settlement_db`.`user_account`
 ALTER TABLE `bank_settlement_db`.`user_account`
   ADD CONSTRAINT `fk_user_account_merchant` FOREIGN KEY (`merchant_id`)
   REFERENCES `bank_settlement_db`.`merchant` (`merchant_id`);
+
+-- 담당자: 최종관 / 날짜: 2026-12-06
+-- 기능: 정산 문의와 도입 신청이 입점사·정산 항목·작성자, 업종·승인 템플릿·처리 담당자를 가리키도록 외래키를 둡니다.
+ALTER TABLE `bank_settlement_db`.`settlement_inquiry`
+  ADD CONSTRAINT `fk_settlement_inquiry_01` FOREIGN KEY (`platform_id`, `merchant_id`)
+  REFERENCES `bank_settlement_db`.`merchant` (`platform_id`, `merchant_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_inquiry`
+  ADD CONSTRAINT `fk_settlement_inquiry_02` FOREIGN KEY (`seller_settlement_item_id`)
+  REFERENCES `bank_settlement_db`.`seller_settlement_items` (`seller_settlement_item_id`);
+
+ALTER TABLE `bank_settlement_db`.`settlement_inquiry`
+  ADD CONSTRAINT `fk_settlement_inquiry_03` FOREIGN KEY (`created_by`)
+  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_onboarding_request`
+  ADD CONSTRAINT `fk_platform_onboarding_request_01` FOREIGN KEY (`industry_id`)
+  REFERENCES `bank_settlement_db`.`industry` (`industry_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_onboarding_request`
+  ADD CONSTRAINT `fk_platform_onboarding_request_02` FOREIGN KEY (`template_id`)
+  REFERENCES `bank_settlement_db`.`industry_template` (`template_id`);
+
+ALTER TABLE `bank_settlement_db`.`platform_onboarding_request`
+  ADD CONSTRAINT `fk_platform_onboarding_request_03` FOREIGN KEY (`handled_by`)
+  REFERENCES `bank_settlement_db`.`user_account` (`user_id`);
 
 
 
