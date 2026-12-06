@@ -1,15 +1,19 @@
 /**
  * 담당자: 김다윤
  * 날짜: 2026-12-06
- * 기능: Jenkins에 설정된 main 코드를 컴파일하고 로컬 MySQL로 테스트한 뒤 임시 환경파일을 제거합니다.
+ * 기능: main 코드를 컴파일·테스트하고 선택 시 SSM으로 EC2에 배포합니다.
  */
 pipeline {
     agent any
 
+    parameters {
+        booleanParam(name: 'DEPLOY_EC2', defaultValue: false, description: '테스트 성공 후 Spring EC2에 배포합니다. 컨테이너 교체 중 잠시 중단됩니다.')
+    }
+
     options {
         skipDefaultCheckout(true)
         disableConcurrentBuilds()
-        timeout(time: 30, unit: 'MINUTES')
+        timeout(time: 60, unit: 'MINUTES')
     }
 
     stages {
@@ -51,11 +55,49 @@ pipeline {
                 }
             }
         }
+        stage('EC2 배포') {
+            when { expression { params.DEPLOY_EC2 } }
+            steps {
+                script {
+                    def revision = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                    def mainRevision = sh(script: 'git ls-remote origin refs/heads/main', returnStdout: true).trim().tokenize()[0]
+                    if (revision != mainRevision) {
+                        error('현재 빌드가 최신 main이 아니므로 배포를 중단합니다.')
+                    }
+                    def encoded = readFile('scripts/deploy-ec2.sh').getBytes('UTF-8').encodeBase64().toString()
+                    def command = "echo '${encoded}' | base64 -d | bash -s -- '${revision}'"
+                    writeFile(file: 'ssm-deploy.json', text: groovy.json.JsonOutput.toJson([
+                        DocumentName: 'AWS-RunShellScript',
+                        InstanceIds: ['i-0045a937b36fb6cc9'],
+                        Parameters: [commands: [command], executionTimeout: ['1800']]
+                    ]))
+                }
+                sh '''
+                    set -eu
+                    export AWS_PROFILE=wooriduri AWS_DEFAULT_REGION=ap-northeast-2 AWS_PAGER=
+                    command_id=$(aws ssm send-command --cli-input-json file://ssm-deploy.json --query Command.CommandId --output text)
+                    echo "SSM deployment command: $command_id"
+                    for attempt in $(seq 1 400); do
+                        status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id i-0045a937b36fb6cc9 --query Status --output text 2>/dev/null) || {
+                            sleep 5
+                            continue
+                        }
+                        case "$status" in
+                            Success) echo 'EC2 deployment succeeded'; exit 0 ;;
+                            Pending|InProgress|Delayed) sleep 5 ;;
+                            *) echo "EC2 deployment failed: $status. Inspect the SSM command in AWS."; exit 1 ;;
+                        esac
+                    done
+                    echo 'Stopped waiting; check the SSM command before retrying.'
+                    exit 1
+                '''
+            }
+        }
     }
 
     post {
         always {
-            sh 'rm -f .env'
+            sh 'rm -f .env ssm-deploy.json'
             junit testResults: 'build/test-results/test/*.xml', allowEmptyResults: true
         }
     }
