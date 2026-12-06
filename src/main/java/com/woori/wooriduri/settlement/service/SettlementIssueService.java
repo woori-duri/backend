@@ -1,11 +1,12 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 문제 유형별 건수와 유형별 목록, 처리 시각 구간별 처리 결과 조회 요청의 유형·페이지·구간 값을 검사합니다.
+ * 기능: 문제 유형별 건수와 유형별 목록, 처리 시각 구간별 처리 결과, 환불 완료 전체 합계 조회 요청의 유형·페이지·구간 값을 검사합니다.
  */
 package com.woori.wooriduri.settlement.service;
 
 import com.woori.wooriduri.settlement.dto.SettlementProcessedResponse;
+import com.woori.wooriduri.settlement.dto.SettlementRefundTotalResponse;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -26,6 +27,10 @@ public class SettlementIssueService {
 
     public SettlementIssueSummaryResponse summary() {
         return repository.countAll();
+    }
+
+    public SettlementRefundTotalResponse refundTotal() {
+        return repository.refundTotal();
     }
 
     /**

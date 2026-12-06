@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 실제 MySQL에서 문제 유형별 건수(지급일 대기·환불 대기·완료 포함)와 구간별 지급·환불 처리 결과가 원본 표의 현재 상태와 같고, 유형별 목록과 잘못된 요청 처리가 맞는지 읽기만 하여 검증합니다.
+ * 기능: 실제 MySQL에서 문제 유형별 건수(지급일 대기·환불 대기·완료 포함)와 구간별 지급·환불 처리 결과, 환불 완료 전체 합계가 원본 표의 현재 상태와 같고, 유형별 목록과 잘못된 요청 처리가 맞는지 읽기만 하여 검증합니다.
  */
 package com.woori.wooriduri.settlement;
 
@@ -62,6 +62,20 @@ class SettlementIssueServiceTest {
             assertNotNull(row.platformName());
             assertTrue(row.reason().contains("이용"), row.reason());
         });
+    }
+
+    @Test void refundTotalMatchesCompletedRefunds() {
+        var total = service.refundTotal();
+        var source = jdbc.queryForMap("""
+            SELECT COUNT(*) cnt, COALESCE(SUM(rf.amount), 0) amount FROM bank_settlement_db.settlement_refund rf
+            JOIN bank_interface_db.interface_platform_order o ON o.order_record_id = rf.order_record_id
+            WHERE rf.status IN ('COMPLETED','BANK_RETURNED')
+              AND (o.platform_id LIKE 'PLT-AIR-%' OR o.platform_id LIKE 'PLT-PHM-%')
+            """);
+        assertEquals(((Number) source.get("cnt")).longValue(), total.count());
+        assertEquals(((java.math.BigDecimal) source.get("amount")).toPlainString(), total.amount());
+        assertEquals(service.summary().types().stream().filter(t -> t.type().equals("REFUND_DONE"))
+            .findFirst().orElseThrow().count(), total.count());
     }
 
     @Test void listsRowsOfTheChosenTypeWithTotal() {

@@ -3,7 +3,7 @@
  * 날짜: 2026-12-06
  * 기능: 은행 정산 DB에서 지급 점검·거래 대사·정산 항목 상태를 읽어 문제 유형별 건수와 해당 건 목록을 조회합니다.
  *       이용 전 대기와, 이용 완료 후 정산 주기만큼 기다리는 지급일 대기를 구분합니다.
- *       잔액 부족 유형은 빼고, 항공·의약품 환불을 환불 대기(처리 전)와 환불 완료(고객 환불·은행 반환 끝남)로 나눠 세고 환불 완료 시각을 보여 줍니다.
+ *       잔액 부족 유형은 빼고, 항공·의약품 환불을 환불 대기(처리 전)와 환불 완료(고객 환불·은행 반환 끝남)로 나눠 세고 환불 완료 시각과 환불 완료 전체 합계를 보여 줍니다.
  *       정상 지급·환불 완료는 처리 시각 구간(예: 그날 지급 실행 구간)으로 잘라 일별 처리 건수·금액도 조회합니다.
  */
 package com.woori.wooriduri.settlement.repository;
@@ -11,6 +11,7 @@ package com.woori.wooriduri.settlement.repository;
 import com.woori.wooriduri.settlement.dto.SettlementIssueListResponse;
 import com.woori.wooriduri.settlement.dto.SettlementIssueSummaryResponse;
 import com.woori.wooriduri.settlement.dto.SettlementProcessedResponse;
+import com.woori.wooriduri.settlement.dto.SettlementRefundTotalResponse;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
@@ -178,6 +179,18 @@ public class SettlementIssueRepository {
         return new SettlementProcessedResponse(
             ((Number) paid.get("cnt")).longValue(), ((java.math.BigDecimal) paid.get("amount")).toPlainString(),
             ((Number) refund.get("cnt")).longValue(), ((java.math.BigDecimal) refund.get("amount")).toPlainString());
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-06
+     * 기능: 기간 제한 없이 환불 완료(고객 환불·은행 반환 끝남) 전체 건수와 금액을 셉니다.
+     */
+    public SettlementRefundTotalResponse refundTotal() {
+        var refund = bank.queryForMap("SELECT COUNT(*) cnt, COALESCE(SUM(rf.amount), 0) amount "
+            + refundFrom(REFUND_DONE));
+        return new SettlementRefundTotalResponse(((Number) refund.get("cnt")).longValue(),
+            ((java.math.BigDecimal) refund.get("amount")).toPlainString());
     }
 
     /**
