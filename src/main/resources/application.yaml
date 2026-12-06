@@ -1,0 +1,35 @@
+spring:
+  application:
+    name: wooriduri
+  config:
+    import: optional:file:./.env[.properties]
+  jpa:
+    hibernate:
+      ddl-auto: none
+
+ai:
+  claude:
+    # 실제 키는 backend/.env 또는 서버 환경변수에만 입력합니다.
+    api-key: ${ANTHROPIC_API_KEY:}
+    model: ${CLAUDE_MODEL:claude-sonnet-5-5}
+
+app:
+  # 담당자: 최종관 / 날짜: 2026-12-05 / 로그인 토큰 서명 키와 쿠키 보안 설정. 실제 키는 .env 또는 서버 환경변수에만 넣습니다.
+  auth:
+    jwt-secret: ${JWT_SECRET:}
+    cookie-secure: ${AUTH_COOKIE_SECURE:false}
+    # 담당자: 최종관 / 날짜: 2026-12-05 / 권한 규칙 적용(기본 켜짐). 켜져 있으면 401·403으로 막고, false는 막혔을 요청을 경고 로그로만 남기는 점검용입니다.
+    enforce: ${AUTH_ENFORCE:true}
+  datasource:
+    bank:
+      url: ${BANK_DATASOURCE_URL}
+      username: ${BANK_DATASOURCE_USERNAME}
+      password: ${BANK_MYSQL_ROOT_PASSWORD}
+    pg:
+      url: ${PG_DATASOURCE_URL}
+      username: ${PG_DATASOURCE_USERNAME}
+      password: ${PG_MYSQL_ROOT_PASSWORD}
+    platform:
+      url: ${PLATFORM_DATASOURCE_URL}
+      username: ${PLATFORM_DATASOURCE_USERNAME}
+      password: ${PLATFORM_MYSQL_ROOT_PASSWORD}

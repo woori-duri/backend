@@ -1,0 +1,41 @@
+services:
+  bank-db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${BANK_MYSQL_ROOT_PASSWORD:?Set BANK_MYSQL_ROOT_PASSWORD in .env}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes:
+      - bank_mysql_data:/var/lib/mysql
+      - ./init/bank:/docker-entrypoint-initdb.d:ro
+    restart: unless-stopped
+
+  pg-db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${PG_MYSQL_ROOT_PASSWORD:?Set PG_MYSQL_ROOT_PASSWORD in .env}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:3308:3306"
+    volumes:
+      - pg_mysql_data:/var/lib/mysql
+      - ./init/pg:/docker-entrypoint-initdb.d:ro
+    restart: unless-stopped
+
+  platform-db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${PLATFORM_MYSQL_ROOT_PASSWORD:?Set PLATFORM_MYSQL_ROOT_PASSWORD in .env}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:3309:3306"
+    volumes:
+      - platform_mysql_data:/var/lib/mysql
+      - ./init/platform:/docker-entrypoint-initdb.d:ro
+    restart: unless-stopped
+
+volumes:
+  bank_mysql_data:
+  pg_mysql_data:
+  platform_mysql_data:
