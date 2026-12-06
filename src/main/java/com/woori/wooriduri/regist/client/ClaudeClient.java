@@ -102,7 +102,14 @@ public class ClaudeClient {
                 "status는 MATCH, MISMATCH, REVIEW 중 하나다. 원문에 없는 값은 추측하지 말고 REVIEW로 둔다. " +
                 "수수료율, 지급일수, 영업일 여부, 기산점, 보류율과 조건을 함께 비교한다. " +
                 "evidence는 계약서 원문에서 그대로 인용한 짧은 부분이며 없으면 빈 문자열이다. " +
-                "reason과 suggestion은 짧은 한국어로 쓴다. 계약서 변경이나 법적 효력은 단정하지 않는다.";
+                "reason과 suggestion은 짧은 한국어로 쓴다. 계약서 변경이나 법적 효력은 단정하지 않는다. " +
+                // 최종관 2026-12-06: 정책의 영문 코드와 화면 표기(FLIGHT_USED, 항공사 등)를 계약서의 한국어 표현과 의미로 비교하게 해 표기 차이로 인한 오탐을 줄인다.
+                "정책의 영문 코드(예: FLIGHT_USED, DELIVERY_ACCEPTED, PLATFORM, BUSINESS)와 업종 표기(예: 항공사, 공급사)는 " +
+                "계약서의 한국어 표현과 의미로 비교하고, 같은 업무 사건이나 같은 대상이면 표기가 달라도 MATCH로 본다. " +
+                "정책값이 비어 있으면 MISMATCH가 아니라 REVIEW로 둔다. " +
+                "취소·환불은 정책 refund_policy의 기간별 공제율(review_groups.rows의 when·rate, rules)을 계약서의 기간별 수수료와, " +
+                "deadline_business_days(소비자 환급 기한)를 계약서의 환급 기한과 각각 비교한다. 기간과 비율이 모두 같으면 MATCH다. " +
+                "지급보류는 사용 여부와 보류율을 비교하고, 사유·해제 조건 문구는 서로 모순되지 않으면 표현이 달라도 MATCH로 본다.";
         try {
             var body = Map.of("model", properties.getModel(), "max_tokens", properties.getMaxOutputTokens(),
                     "system", instructions,
