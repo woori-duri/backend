@@ -3,11 +3,6 @@
  * 날짜: 2026-12-02
  * 기능: 플랫폼 템플릿 심사·수정·삭제와 은행 측 입점사·계약 조회를 처리합니다.
  */
-/**
- * 담당자: 최종관
- * 날짜: 2026-12-06
- * 기능: 은행 DB에 없는 새 플랫폼도 등록 요청할 수 있도록, 플랫폼 코드 없이 오면 업종별 다음 코드를 정하고 같은 이름의 기존 플랫폼과 겹치지 않게 확인합니다.
- */
 package com.woori.wooriduri.regist.service;
 
 import java.util.ArrayList;
@@ -55,11 +50,6 @@ public class PlatformRegistrationLookupService {
         this.mapper = mapper;
     }
 
-    /**
-     * 담당자: 최종관
-     * 날짜: 2026-12-06
-     * 기능: 플랫폼 코드가 비어 있으면 새 플랫폼으로 보고 업종 코드 기준 다음 코드를 정해 은행 DB에 만든 뒤 플랫폼 템플릿을 검토 요청합니다.
-     */
     @Transactional
     public Map<String, Object> submitTemplate(Map<String, Object> draft) {
         try {
@@ -68,23 +58,7 @@ public class PlatformRegistrationLookupService {
             long industryId = ((Number) industry.get("industry_id")).longValue();
             String name = String.valueOf(draft.get("platform_name")).trim();
             if (name.isEmpty() || name.length() > 100) throw new IllegalArgumentException("플랫폼명을 확인해 주세요.");
-            Object rawCode = draft.get("platform_code");
-            String code;
-            if (rawCode == null || String.valueOf(rawCode).isBlank()) {
-                // 새 플랫폼: 이름이 같은 은행 플랫폼이 이미 있으면 새로 만들지 않는다.
-                Integer sameName = bankJdbc.queryForObject(
-                        "SELECT COUNT(*) FROM bank_settlement_db.platform WHERE platform_name = ?", Integer.class, name);
-                if (sameName != null && sameName > 0)
-                    throw new ResponseStatusException(HttpStatus.CONFLICT, "같은 이름의 플랫폼이 이미 은행에 등록되어 있습니다.");
-                String industryCode = bankJdbc.queryForObject(
-                        "SELECT industry_code FROM bank_settlement_db.industry WHERE industry_id = ?", String.class, industryId);
-                List<String> codes = bankJdbc.queryForList(
-                        "SELECT platform_code FROM bank_settlement_db.platform WHERE platform_code LIKE ?",
-                        String.class, "PLT-" + industryCode + "-%");
-                code = nextPlatformCode(industryCode, codes);
-            } else {
-                code = String.valueOf(rawCode).trim();
-            }
+            String code = String.valueOf(draft.get("platform_code"));
             var existing = bankJdbc.queryForList("SELECT platform_id FROM bank_settlement_db.platform WHERE platform_code = ?", code);
             long platformId;
             if (existing.isEmpty()) {
@@ -104,31 +78,12 @@ public class PlatformRegistrationLookupService {
                 statement.setString(5, mapper.writeValueAsString(draft.get("final_fields")));
                 statement.setString(6, mapper.writeValueAsString(draft.get("hold_policy"))); return statement;
             }, templateKey);
-            return Map.of("platform_id", platformId, "platform_code", code,
-                    "platform_template_id", templateKey.getKey().longValue(), "status", "IN_REVIEW");
-        } catch (ResponseStatusException e) {
-            throw e;
+            return Map.of("platform_id", platformId, "platform_template_id", templateKey.getKey().longValue(), "status", "IN_REVIEW");
         } catch (org.springframework.dao.DuplicateKeyException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 등록된 플랫폼 템플릿 버전입니다.", e);
         } catch (Exception e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "플랫폼 템플릿 저장값을 확인해 주세요.", e);
         }
-    }
-
-    /**
-     * 담당자: 최종관
-     * 날짜: 2026-12-06
-     * 기능: PLT-업종-세 자리 번호 형식의 기존 코드 중 가장 큰 번호 다음 코드를 만듭니다(예: PLT-AIR-005 다음은 PLT-AIR-006).
-     */
-    static String nextPlatformCode(String industryCode, List<String> existingCodes) {
-        String prefix = "PLT-" + industryCode + "-";
-        int max = 0;
-        for (String existing : existingCodes) {
-            if (existing == null || !existing.startsWith(prefix)) continue;
-            String number = existing.substring(prefix.length());
-            if (number.matches("\\d{1,6}")) max = Math.max(max, Integer.parseInt(number));
-        }
-        return prefix + String.format("%03d", max + 1);
     }
 
     public Map<String, Object> decideTemplate(long id, Map<String, Object> decision) {
