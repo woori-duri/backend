@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: API별 접근 규칙표를 보관하고, 요청자가 그 API를 쓸 수 있는지(허용·로그인 필요·권한 없음) 판정합니다. 권한별 대시보드(정산·템플릿·플랫폼·입점사), 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌, 입점자·플랫폼 문의와 은행 문의함 규칙을 포함합니다.
+ * 기능: API별 접근 규칙표를 보관하고, 요청자가 그 API를 쓸 수 있는지(허용·로그인 필요·권한 없음) 판정합니다. 권한별 대시보드(정산·템플릿·플랫폼·입점사), 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌, 입점자·플랫폼 문의와 은행 문의함, 로그인 없는 도입 전 체험과 도입 신청 처리 규칙을 포함합니다.
  */
 package com.woori.wooriduri.login.security;
 
@@ -38,6 +38,14 @@ public class AccessPolicy {
             AccessRule.of("POST", "/api/auth/login", PUBLIC),
             AccessRule.of("POST", "/api/auth/logout", PUBLIC),
             AccessRule.of("GET", "/api/auth/me", AUTHENTICATED),
+
+            // 도입 전 체험: 아직 계정이 없는 예비 플랫폼용이라 로그인 없이 엽니다(DB에는 도입 신청만 저장, 요청 횟수 제한).
+            AccessRule.of("GET", "/api/public/trial/rules", PUBLIC),
+            AccessRule.of("POST", "/api/public/trial/simulate", PUBLIC),
+            AccessRule.of("POST", "/api/public/trial/onboarding-requests", PUBLIC),
+            // 도입 신청 처리는 은행 등록 담당만.
+            AccessRule.of("GET", "/api/v1/platform-onboarding/requests", ROLES, REGISTRAR),
+            AccessRule.of("PUT", "/api/v1/platform-onboarding/requests/{id}", ROLES, REGISTRAR),
 
             // 업종 템플릿: 등록 담당자가 작성하고 승인 담당자가 결정합니다.
             // 정산 담당자는 지급액 근거(수수료율·지급일 규칙)를 확인하도록 보기만 허용합니다.

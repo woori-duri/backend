@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-06
- * 기능: 역할별로 대표 API(권한별 대시보드, 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌, 입점자·플랫폼 문의와 은행 문의함 포함)의 허용·로그인 필요(401)·권한 없음(403) 판정이 규칙표대로 나오는지 검증합니다.
+ * 기능: 역할별로 대표 API(권한별 대시보드, 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌, 입점자·플랫폼 문의와 은행 문의함, 도입 전 체험·도입 신청 포함)의 허용·로그인 필요(401)·권한 없음(403) 판정이 규칙표대로 나오는지 검증합니다.
  */
 package com.woori.wooriduri.login.security;
 
@@ -114,6 +114,13 @@ class AccessPolicyTest {
             "BANK_OPERATOR,   PUT,    /api/settlements/inquiries/bank/12,                ALLOW",
             "BANK_APPROVER,   PUT,    /api/settlements/inquiries/bank/12,                FORBIDDEN",
             "MERCHANT,        GET,    /api/settlements/inquiries/bank,                   FORBIDDEN",
+            "NONE,            GET,    /api/public/trial/rules,                           ALLOW",
+            "NONE,            POST,   /api/public/trial/simulate,                        ALLOW",
+            "NONE,            POST,   /api/public/trial/onboarding-requests,             ALLOW",
+            "NONE,            GET,    /api/v1/platform-onboarding/requests,              UNAUTHENTICATED",
+            "BANK_REGISTRAR,  GET,    /api/v1/platform-onboarding/requests,              ALLOW",
+            "BANK_REGISTRAR,  PUT,    /api/v1/platform-onboarding/requests/3,            ALLOW",
+            "BANK_OPERATOR,   PUT,    /api/v1/platform-onboarding/requests/3,            FORBIDDEN",
             // 플랫폼·입점사는 대시보드 말고 쓸 API가 아직 없음
             "PLATFORM,        GET,    /api/v1/industry-templates,                        FORBIDDEN",
             "PLATFORM,        GET,    /api/settlements/operations,                       FORBIDDEN",
