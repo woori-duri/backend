@@ -71,16 +71,13 @@ pipeline {
                     if (revision != mainRevision) {
                         error('현재 빌드가 최신 main이 아니므로 배포를 중단합니다.')
                     }
-                    def encoded = readFile('scripts/deploy-ec2.sh').getBytes('UTF-8').encodeBase64().toString()
-                    def command = "echo '${encoded}' | base64 -d | bash -s -- '${revision}'"
-                    writeFile(file: 'ssm-deploy.json', text: groovy.json.JsonOutput.toJson([
-                        DocumentName: 'AWS-RunShellScript',
-                        InstanceIds: ['i-0045a937b36fb6cc9'],
-                        Parameters: [commands: [command], executionTimeout: ['1800']]
-                    ]))
                 }
                 sh '''
                     set -eu
+                    set +x
+                    revision=$(git rev-parse HEAD)
+                    encoded=$(base64 < scripts/deploy-ec2.sh | tr -d '[:space:]')
+                    printf '{"DocumentName":"AWS-RunShellScript","InstanceIds":["i-0045a937b36fb6cc9"],"Parameters":{"commands":["echo %s | base64 -d | bash -s -- %s"],"executionTimeout":["1800"]}}' "$encoded" "$revision" > ssm-deploy.json
                     export AWS_PROFILE=wooriduri AWS_DEFAULT_REGION=ap-northeast-2 AWS_PAGER=
                     command_id=$(aws ssm send-command --cli-input-json file://ssm-deploy.json --query Command.CommandId --output text)
                     echo "SSM deployment command: $command_id"
