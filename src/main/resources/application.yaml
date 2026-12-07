@@ -7,6 +7,25 @@ spring:
     hibernate:
       ddl-auto: none
 
+# 관리 포트는 서비스 포트와 분리합니다. Docker에서는 내부 주소로 바인딩합니다.
+management:
+  server:
+    port: 8081
+    address: ${MANAGEMENT_SERVER_ADDRESS:127.0.0.1}
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+
 ai:
   claude:
     # 실제 키는 backend/.env 또는 서버 환경변수에만 입력합니다.

@@ -21,6 +21,8 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 	// 담당자: 최종관 / 날짜: 2026-12-05 / 기능: 로그인 비밀번호(BCrypt) 확인과 로그인 토큰(JWT) 서명에 사용합니다.
 	implementation 'org.springframework.security:spring-security-crypto'
 	implementation 'com.nimbusds:nimbus-jose-jwt:10.11'

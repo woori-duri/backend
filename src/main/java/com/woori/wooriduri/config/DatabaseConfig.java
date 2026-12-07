@@ -1,3 +1,8 @@
+/**
+ * 담당자: 김다윤
+ * 날짜: 2026-12-07
+ * 기능: 세 DB의 DataSource와 JdbcTemplate을 구성하고 모니터링에서 구분할 연결 풀 이름을 지정합니다.
+ */
 package com.woori.wooriduri.config;
 
 import javax.sql.DataSource;
@@ -25,7 +30,9 @@ public class DatabaseConfig {
 	@Bean
 	@Primary
 	public DataSource bankDataSource(@Qualifier("bankDataSourceProperties") DataSourceProperties properties) {
-		return properties.initializeDataSourceBuilder().type(HikariDataSource.class).build();
+		HikariDataSource dataSource = properties.initializeDataSourceBuilder().type(HikariDataSource.class).build();
+		dataSource.setPoolName("bank");
+		return dataSource;
 	}
 
 	@Bean
@@ -36,7 +43,9 @@ public class DatabaseConfig {
 
 	@Bean
 	public DataSource pgDataSource(@Qualifier("pgDataSourceProperties") DataSourceProperties properties) {
-		return properties.initializeDataSourceBuilder().type(HikariDataSource.class).build();
+		HikariDataSource dataSource = properties.initializeDataSourceBuilder().type(HikariDataSource.class).build();
+		dataSource.setPoolName("pg");
+		return dataSource;
 	}
 
 	@Bean
@@ -47,7 +56,9 @@ public class DatabaseConfig {
 
 	@Bean
 	public DataSource platformDataSource(@Qualifier("platformDataSourceProperties") DataSourceProperties properties) {
-		return properties.initializeDataSourceBuilder().type(HikariDataSource.class).build();
+		HikariDataSource dataSource = properties.initializeDataSourceBuilder().type(HikariDataSource.class).build();
+		dataSource.setPoolName("platform");
+		return dataSource;
 	}
 
 	@Bean
