@@ -82,6 +82,19 @@ public class OperationActivityRepository {
                 (rs, n) -> new Row(rs.getString(1), null, rs.getLong(3), rs.getBigDecimal(4)));
     }
 
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 같은 계좌로 한 번에 보낸 묶음 송금의 건수·금액을 받는 계좌 종류(입점사·플랫폼)별로 셉니다.
+     */
+    public List<Row> transferBatches() {
+        return bank.query("""
+            SELECT a.owner_type, NULL, COUNT(*), COALESCE(SUM(b.amount), 0)
+            FROM bank_core_db.core_transfer_batch b JOIN bank_core_db.core_account a ON a.account_id = b.to_account_id
+            GROUP BY a.owner_type""",
+                (rs, n) -> new Row(rs.getString(1), null, rs.getLong(3), rs.getBigDecimal(4)));
+    }
+
     /** 실패한 계정계 송금 건수·금액을 셉니다. */
     public List<Row> failedTransfers() {
         return bank.query("""

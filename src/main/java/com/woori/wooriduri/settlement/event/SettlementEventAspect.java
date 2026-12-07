@@ -3,6 +3,11 @@
  * 날짜: 2026-12-05
  * 기능: 정산 저장소의 실제 변경과 계정계 지급 결과를 업무 트랜잭션에 결합해 기록합니다.
  */
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-07
+ * 기능: 같은 계좌 묶음 송금도 그 안의 지급 지시마다 지급 결과 이력을 같은 트랜잭션에 남기도록 추가했습니다.
+ */
 package com.woori.wooriduri.settlement.event;
 
 import com.woori.wooriduri.settlement.repository.*;
@@ -83,6 +88,22 @@ public class SettlementEventAspect {
         return payoutTransaction.execute(tx -> {
             Object result = proceed(call);
             events.recordPayoutResult(Long.parseLong((String) call.getArgs()[2]));
+            return result;
+        });
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 묶음 송금에 담긴 지급 지시마다 확정 결과를 기록하고, 이력 저장이 실패하면 묶음 송금도 함께 되돌립니다.
+     */
+    @Around("execution(public * com.woori.wooriduri.corebank.service.CoreTransferService.executeBatch(..))")
+    public Object recordTransferBatch(ProceedingJoinPoint call) {
+        return payoutTransaction.execute(tx -> {
+            Object result = proceed(call);
+            for (Object id : (List<?>) call.getArgs()[2]) {
+                events.recordPayoutResult((Long) id);
+            }
             return result;
         });
     }

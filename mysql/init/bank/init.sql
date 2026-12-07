@@ -831,6 +831,35 @@ CREATE TABLE bank_core_db.core_transfer_request (
     KEY idx_core_transfer_request_actor_payout (actor_hash, payout_id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 
+-- 담당자: 최종관 / 날짜: 2026-12-07
+-- 같은 출금 재원 계좌에서 같은 수취 계좌(입점사·플랫폼)로 가는 지급 지시를 한 번에 보낸 묶음 송금 기록이다.
+-- 계좌 잔액은 묶음 합계로 한 번에 바뀌고, 건별 이체(core_transfer)와 차변·대변 원장(core_ledger_entry)은 지급 지시마다 그대로 남는다.
+-- 이미 만들어진 은행 DB에는 아래 두 CREATE TABLE 문만 그대로 실행하면 된다(IF NOT EXISTS라 이미 있으면 건너뜀).
+CREATE TABLE IF NOT EXISTS bank_core_db.core_transfer_batch (
+    batch_id BIGINT NOT NULL AUTO_INCREMENT,
+    from_account_id BIGINT NOT NULL,
+    to_account_id BIGINT NOT NULL,
+    item_count INT UNSIGNED NOT NULL,
+    amount DECIMAL(19,0) NOT NULL,
+    requested_at DATETIME(3) NOT NULL,
+    completed_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (batch_id),
+    KEY idx_core_transfer_batch_01 (to_account_id, completed_at),
+    CONSTRAINT chk_core_transfer_batch_01 CHECK (amount>0 AND item_count>0 AND from_account_id<>to_account_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
+-- 묶음 송금에 들어간 지급 지시. 한 지급 지시는 한 묶음에만 들어간다.
+CREATE TABLE IF NOT EXISTS bank_core_db.core_transfer_batch_item (
+    batch_id BIGINT NOT NULL,
+    payout_id BIGINT NOT NULL,
+    PRIMARY KEY (batch_id, payout_id),
+    UNIQUE KEY uk_core_transfer_batch_item_01 (payout_id),
+    CONSTRAINT fk_core_transfer_batch_item_batch FOREIGN KEY (batch_id)
+        REFERENCES bank_core_db.core_transfer_batch(batch_id),
+    CONSTRAINT fk_core_transfer_batch_item_transfer FOREIGN KEY (payout_id)
+        REFERENCES bank_core_db.core_transfer(payout_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+
 CREATE TABLE bank_core_db.core_refund_request (
     actor_hash CHAR(64) NOT NULL,
     key_hash CHAR(64) NOT NULL,

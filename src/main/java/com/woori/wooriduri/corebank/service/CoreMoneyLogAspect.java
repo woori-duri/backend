@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-04
- * 기능: 계정계 입금·이체·환불의 확정 결과와 실패 사유를 계좌번호 없이 로그로 남깁니다.
+ * 날짜: 2026-12-07
+ * 기능: 계정계 입금·이체·묶음 송금·환불의 확정 결과와 실패 사유를 계좌번호 없이 로그로 남깁니다.
  */
 package com.woori.wooriduri.corebank.service;
 
@@ -34,6 +34,7 @@ public class CoreMoneyLogAspect {
     @Around("""
         execution(public * com.woori.wooriduri.corebank.service.CoreDepositService.receive(..))
         || execution(public * com.woori.wooriduri.corebank.service.CoreTransferService.execute(..))
+        || execution(public * com.woori.wooriduri.corebank.service.CoreTransferService.executeBatch(..))
         || execution(public * com.woori.wooriduri.corebank.service.CoreTransferService.retry(..))
         || execution(public * com.woori.wooriduri.corebank.service.CoreRefundService.execute(..))
         || execution(public * com.woori.wooriduri.corebank.service.CoreRefundService.retry(..))
@@ -49,6 +50,8 @@ public class CoreMoneyLogAspect {
             switch (result) {
                 case CoreDepositResponse r -> log.info("계정계 입금 완료: 입금 {}, 금액 {}", r.depositId(), r.amount());
                 case CoreTransferResponse r -> log.info("계정계 이체 완료: 지급 지시 {}, 금액 {}", r.payoutId(), r.amount());
+                case CoreTransferService.BatchResult r when r.batchId() != null ->
+                    log.info("계정계 묶음 송금 완료: 묶음 {}, 지급 지시 {}건, 금액 {}", r.batchId(), r.paidCount(), r.amount());
                 case CoreRefundResponse r -> log.info("계정계 환불 완료: 환불 {}, 금액 {}", r.refundId(), r.amount());
                 case null, default -> { }
             }
@@ -66,6 +69,10 @@ public class CoreMoneyLogAspect {
 
     /** 외부에서 받은 값이므로 줄바꿈 등으로 로그를 위조할 수 없는 형식만 남긴다. */
     private static String target(Object argument) {
+        if (argument instanceof java.util.List<?> ids && !ids.isEmpty()) {
+            // 묶음 송금은 첫 지급 지시 번호와 건수만 남긴다.
+            return target(ids.getFirst()) + " 외 " + (ids.size() - 1) + "건";
+        }
         String value = String.valueOf(argument instanceof CoreDepositCreateRequest r ? r.bankTransactionRef() : argument);
         return value.matches("[\\w:.-]{1,100}") ? value : "형식 오류";
     }
