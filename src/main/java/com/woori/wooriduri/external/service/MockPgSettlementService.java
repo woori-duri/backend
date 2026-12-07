@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-04
- * 기능: 모의 PG가 하루치 또는 밀린 승인 결제를 가맹점별로 묶어 은행에 송금하고 정산명세·송금 완료·취소 미송금 전문을 생성합니다.
+ * 날짜: 2026-12-07
+ * 기능: 모의 PG가 하루치 또는 밀린 승인 결제를 가맹점별로 묶어 은행에 송금하고 서명한 정산명세·송금 완료 전문과 취소 미송금 전문을 생성합니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -43,12 +43,14 @@ public class MockPgSettlementService {
     private final JdbcTemplate pg;
     private final JdbcTemplate platform;
     private final ObjectMapper json;
+    private final PgMessageSigner signer;
     private final TransactionTemplate transaction;
     private final java.util.concurrent.locks.ReentrantLock running = new java.util.concurrent.locks.ReentrantLock();
 
     public MockPgSettlementService(@Qualifier("pgJdbcTemplate") JdbcTemplate pg,
             @Qualifier("platformJdbcTemplate") JdbcTemplate platform,
-            @Qualifier("pgDataSource") DataSource pgDataSource, ObjectMapper json) {
+            @Qualifier("pgDataSource") DataSource pgDataSource, ObjectMapper json, PgMessageSigner signer) {
+        this.signer = signer;
         this.pg = pg;
         this.platform = platform;
         this.json = json;
@@ -324,13 +326,18 @@ public class MockPgSettlementService {
             """, accountId, pgId, type, amount, balanceAfter, batchId, paymentId, bankRef, eventKey);
     }
 
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 은행과 나눈 키로 서명한 전문을 PG 전송함에 씁니다.
+     */
     private void insertOutbox(String messageId, long merchantKey, String type, Map<String, Object> payload) {
         // 해시는 MySQL이 정규화해 저장한 JSON 문자열 기준으로 계산한다. 환불 모의 전문과 같은 방식이다.
         pg.update("""
             INSERT INTO pg_db.pg_outbox (message_id, merchant_key, message_type, payload, payload_hash, status, created_at)
             SELECT ?, ?, ?, src.body, SHA2(CAST(src.body AS CHAR CHARACTER SET utf8mb4), 256), 'PENDING', UTC_TIMESTAMP(3)
             FROM (SELECT CAST(? AS JSON) AS body) src
-            """, messageId, merchantKey, type, json.writeValueAsString(payload));
+            """, messageId, merchantKey, type, json.writeValueAsString(signer.sign(payload)));
     }
 
     /** PgBatchImportService가 허용하는 필드만 담는다. 수수료는 결제 수집·지급 검증과 맞춰 0원이다. */

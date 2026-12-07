@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-04
- * 기능: 아직 처리하지 않은 PG 합산 정산명세만 읽어 원문과 합계를 검증하고 결제별 상세를 묶음으로 저장합니다.
+ * 날짜: 2026-12-07
+ * 기능: 아직 처리하지 않은 PG 합산 정산명세만 읽어 서명·원문·합계를 검증하고, 계좌번호를 암호화한 원문과 결제별 상세를 묶음으로 저장합니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -25,7 +25,7 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class PgBatchImportService {
     private static final Set<String> HEADER_FIELDS = Set.of("pg_id", "batch_id", "platform_code",
-        "mid", "account_ref", "currency", "declared_count", "declared_amount", "items");
+        "mid", "account_ref", "currency", "declared_count", "declared_amount", "items", PgMessageSigner.FIELD);
     private static final Set<String> ITEM_FIELDS = Set.of("payment_id", "statement_amount", "statement_fee");
     private static final int PAGE_SIZE = 100;
     /** 한 SQL로 저장할 명세 상세 수. 은행 DB와의 왕복 횟수를 줄인다. */
@@ -33,15 +33,20 @@ public class PgBatchImportService {
 
     private final JdbcTemplate pg;
     private final JdbcTemplate bank;
+    private final PgMessageSigner signer;
+    private final StoredPayloadCipher cipher;
     private final PgFundingAccountLookup accounts;
     private final ObjectMapper json;
     private final TransactionTemplate transaction;
 
     public PgBatchImportService(@Qualifier("pgJdbcTemplate") JdbcTemplate pg,
             @Qualifier("bankJdbcTemplate") JdbcTemplate bank,
-            @Qualifier("bankDataSource") DataSource bankDataSource, ObjectMapper json, PgFundingAccountLookup accounts) {
+            @Qualifier("bankDataSource") DataSource bankDataSource, ObjectMapper json, PgFundingAccountLookup accounts,
+            PgMessageSigner signer, StoredPayloadCipher cipher) {
         this.pg = pg;
         this.bank = bank;
+        this.signer = signer;
+        this.cipher = cipher;
         this.accounts = accounts;
         this.json = json;
         this.transaction = new TransactionTemplate(new JdbcTransactionManager(bankDataSource));
@@ -124,7 +129,13 @@ public class PgBatchImportService {
         return String.join(", ", Collections.nCopies(count, "?"));
     }
 
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 명세 원문을 한 번만 접수하고 서명·계약·등록 정보를 검증해 반영하거나 거절합니다. 보관 원문의 계좌번호는 암호화합니다.
+     */
     private Outcome save(Source source) {
+        // 해시는 받은 원문 그대로 계산한다. 계좌번호를 암호화해 보관해도 재수집 때 같은 전문으로 판단된다.
         String hash = ExternalTradeImportService.sha256(source.payload());
         // 같은 원천 메시지를 여러 실행이 동시에 읽어도 은행의 고유 키와 행 잠금으로 한 번만 처리한다.
         bank.update("""
@@ -132,7 +143,7 @@ public class PgBatchImportService {
                 (direction, peer_type, peer_id, message_type, external_id, payload, payload_hash, status, created_at)
             VALUES ('IN', 'PG', ?, 'PG_DEPOSIT', ?, ?, ?, 'RECEIVED', UTC_TIMESTAMP(3))
             ON DUPLICATE KEY UPDATE message_id = message_id
-            """, source.pgId(), source.messageId(), source.payload(), hash);
+            """, source.pgId(), source.messageId(), cipher.protect(source.payload()), hash);
         var message = bank.queryForMap("""
             SELECT message_id, payload_hash, status FROM bank_interface_db.interface_message
             WHERE direction = 'IN' AND peer_type = 'PG' AND peer_id = ?
@@ -148,6 +159,7 @@ public class PgBatchImportService {
         long messageId = ((Number) message.get("message_id")).longValue();
         try {
             JsonNode batch = json.readTree(source.payload());
+            require(signer.accepts(signer.verify(batch)), "PG 전문 서명이 없거나 올바르지 않습니다.");
             validate(source, batch);
             verifyRegistration(source);
             if (storeBatch(source, batch, messageId, hash)) {
