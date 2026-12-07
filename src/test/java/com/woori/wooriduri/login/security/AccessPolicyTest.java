@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-06
- * 기능: 역할별로 대표 API(권한별 대시보드, 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌, 입점자·플랫폼 문의와 은행 문의함, 도입 전 체험·도입 신청 포함)의 허용·로그인 필요(401)·권한 없음(403) 판정이 규칙표대로 나오는지 검증합니다.
+ * 날짜: 2026-12-07
+ * 기능: 역할별로 대표 API(권한별 대시보드, 정산 운영 실시간 처리 로그, 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌, 입점자·플랫폼 문의와 은행 문의함, 도입 전 체험·도입 신청 포함)의 허용·로그인 필요(401)·권한 없음(403) 판정이 규칙표대로 나오는지 검증합니다.
  */
 package com.woori.wooriduri.login.security;
 
@@ -86,6 +86,9 @@ class AccessPolicyTest {
             "SIMULATED_BANK_ADAPTER, POST, /api/core/deposits,                           ALLOW",
             // 권한별 대시보드: 자기 역할 대시보드만 열림
             "BANK_OPERATOR,   GET,    /api/analytics/dashboard/settlement,               ALLOW",
+            "BANK_OPERATOR,   GET,    /api/analytics/operations/activity,                ALLOW",
+            "BANK_APPROVER,   GET,    /api/analytics/operations/activity,                FORBIDDEN",
+            "PLATFORM,        GET,    /api/analytics/operations/activity,                FORBIDDEN",
             "BANK_APPROVER,   GET,    /api/analytics/dashboard/settlement,               FORBIDDEN",
             "BANK_REGISTRAR,  GET,    /api/analytics/dashboard/templates,                ALLOW",
             "BANK_APPROVER,   GET,    /api/analytics/dashboard/templates,                ALLOW",
