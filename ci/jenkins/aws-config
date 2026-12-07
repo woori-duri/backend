@@ -1,0 +1,5 @@
+# Region-only profile: credentials are obtained from the EC2 instance role.
+# Do not copy a developer's AWS login tokens or credentials to this server.
+[profile wooriduri]
+region = ap-northeast-2
+output = json
