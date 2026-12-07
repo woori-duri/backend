@@ -40,8 +40,14 @@ services:
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # TLS terminates at the ALB; the private target connection uses HTTP.
+      GF_SERVER_DOMAIN: grafana.wooriduri.site
+      GF_SERVER_ROOT_URL: https://grafana.wooriduri.site/
+      GF_SERVER_PROTOCOL: http
+      GF_SECURITY_COOKIE_SECURE: "true"
     ports:
-      - "127.0.0.1:3000:3000"
+      # Restrict EC2 TCP 3000 ingress to the ALB security group before deploying.
+      - "3000:3000"
     secrets:
       - grafana_admin_password
     volumes:
