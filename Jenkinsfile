@@ -1,13 +1,16 @@
 /**
  * 담당자: 김다윤
- * 날짜: 2026-12-06
- * 기능: main 코드를 컴파일·테스트하고 선택 시 SSM으로 EC2에 배포합니다.
+ * 날짜: 2026-12-07
+ * 기능: GitHub의 main 변경을 감지해 컴파일·테스트 후 SSM으로 EC2에 자동 배포합니다.
  */
 pipeline {
     agent any
 
+    // Job SCM의 Branch Specifier는 */main, GitHub Webhook은 /github-webhook/으로 설정합니다.
+    triggers { githubPush() }
+
     parameters {
-        booleanParam(name: 'DEPLOY_EC2', defaultValue: false, description: '테스트 성공 후 Spring EC2에 배포합니다. 컨테이너 교체 중 잠시 중단됩니다.')
+        booleanParam(name: 'DEPLOY_EC2', defaultValue: true, description: '기본값은 테스트 성공 후 Spring 자동 배포입니다. 수동 검증만 할 때 해제하세요. 컨테이너 교체 중 잠시 중단됩니다.')
     }
 
     options {
