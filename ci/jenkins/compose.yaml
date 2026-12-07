@@ -21,9 +21,10 @@ services:
       AWS_CONFIG_FILE: /etc/jenkins/aws-config
       AWS_SHARED_CREDENTIALS_FILE: /dev/null
       AWS_DEFAULT_REGION: ap-northeast-2
-    # Initially access through SSM. ALB exposure is a separate step.
+    # Restrict EC2 TCP 8080 ingress to wooriduri-sg-alb before deploying.
+    # Set Jenkins URL to https://jenkins.wooriduri.site/ in Manage Jenkins > System.
     ports:
-      - "127.0.0.1:8080:8080"
+      - "8080:8080"
     volumes:
       - jenkins-home:/var/jenkins_home
       - type: bind
