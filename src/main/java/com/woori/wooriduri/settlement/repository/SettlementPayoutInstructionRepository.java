@@ -3,6 +3,11 @@
  * 날짜: 2026-12-04
  * 기능: 지급 가능 정산의 잠금 대상을 확인하고 판매자·플랫폼 지급 지시를 원자적으로 생성합니다.
  */
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-07
+ * 기능: 같은 계좌 묶음 송금을 위해 미완료 지급 지시를 출금·수취 계좌별로 묶어 읽는 조회를 추가했습니다.
+ */
 package com.woori.wooriduri.settlement.repository;
 
 import java.time.LocalDateTime;
@@ -101,5 +106,22 @@ public class SettlementPayoutInstructionRepository {
             SELECT payout_id FROM bank_settlement_db.settlement_payout_instruction
             WHERE payout_id>? AND status IN ('SCHEDULED','RESERVED') ORDER BY payout_id LIMIT 100
             """,Long.class,after);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 미완료(예정·예약) 지급 지시를 같은 출금 계좌·수취 계좌끼리 묶어 지급 지시 번호 순으로 돌려줍니다.
+     */
+    public List<List<Long>> findPendingGroups() {
+        var groups = new java.util.LinkedHashMap<String, List<Long>>();
+        bank.query("""
+            SELECT payout_id, from_account_id, to_account_id FROM bank_settlement_db.settlement_payout_instruction
+            WHERE status IN ('SCHEDULED','RESERVED') ORDER BY to_account_id, from_account_id, payout_id
+            """, row -> {
+            groups.computeIfAbsent(row.getLong(2) + ":" + row.getLong(3), k -> new java.util.ArrayList<>())
+                .add(row.getLong(1));
+        });
+        return List.copyOf(groups.values());
     }
 }

@@ -1,12 +1,14 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-11-29
- * 기능: 지급 요청 키·계좌·입금 사용액·이체 결과·원장을 은행 DB에서 처리합니다.
+ * 날짜: 2026-12-07
+ * 기능: 지급 요청 키·계좌·입금 사용액·건별 이체 결과·원장과 같은 계좌로 가는 지급의 묶음 송금 기록을 은행 DB에서 처리합니다.
  */
 package com.woori.wooriduri.corebank.repository;
 
 import java.math.BigDecimal;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.Statement;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -14,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Repository;
 import com.woori.wooriduri.corebank.dto.CoreTransferListResponse;
 import com.woori.wooriduri.corebank.dto.CoreTransferResponse;
@@ -267,5 +270,60 @@ public class CoreTransferRepository {
                 (transfer_payout_id, account_id, entry_side, amount, balance_after, occurred_at)
             SELECT ?, account_id, ?, ?, balance, ? FROM bank_core_db.core_account WHERE account_id = ?
             """, payoutId, side, amount, at, accountId) == 1;
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 묶음 송금 전에 계좌를 잠그고 현재 잔액을 읽어 건별 원장의 잔액을 이어서 계산할 수 있게 합니다.
+     */
+    public BigDecimal lockBalance(long accountId) {
+        return jdbc.queryForObject("SELECT balance FROM bank_core_db.core_account WHERE account_id = ? FOR UPDATE",
+            BigDecimal.class, accountId);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 같은 출금 계좌에서 같은 수취 계좌로 한 번에 보낸 송금 1건을 저장하고 묶음 번호를 돌려줍니다.
+     */
+    public long insertBatch(long fromAccountId, long toAccountId, int count, BigDecimal amount,
+                            LocalDateTime requestedAt, LocalDateTime completedAt) {
+        var key = new GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            PreparedStatement statement = connection.prepareStatement("""
+                INSERT INTO bank_core_db.core_transfer_batch
+                    (from_account_id, to_account_id, item_count, amount, requested_at, completed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, Statement.RETURN_GENERATED_KEYS);
+            statement.setLong(1, fromAccountId);
+            statement.setLong(2, toAccountId);
+            statement.setInt(3, count);
+            statement.setBigDecimal(4, amount);
+            statement.setObject(5, requestedAt);
+            statement.setObject(6, completedAt);
+            return statement;
+        }, key);
+        return key.getKey().longValue();
+    }
+
+    /** 묶음 송금에 들어간 지급 지시 한 건을 연결합니다. 한 지급 지시는 한 묶음에만 들어갑니다. */
+    public void insertBatchItem(long batchId, long payoutId) {
+        jdbc.update("INSERT INTO bank_core_db.core_transfer_batch_item (batch_id, payout_id) VALUES (?, ?)",
+            batchId, payoutId);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 묶음 송금 안의 지급 지시 한 건을 원장에 남기고, 묶음 안에서 이어 계산한 그 시점의 잔액을 기록합니다.
+     */
+    public void insertLedgerWithBalance(long payoutId, long accountId, String side, BigDecimal amount,
+                                        BigDecimal balanceAfter, LocalDateTime at) {
+        jdbc.update("""
+            INSERT INTO bank_core_db.core_ledger_entry
+                (transfer_payout_id, account_id, entry_side, amount, balance_after, occurred_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """, payoutId, accountId, side, amount, balanceAfter, at);
     }
 }

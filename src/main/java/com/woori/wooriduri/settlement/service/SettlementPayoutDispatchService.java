@@ -3,6 +3,11 @@
  * 날짜: 2026-12-04
  * 기능: 지급 가능 항목을 재검증해 지시를 만들고 기존 계정계 예약·이체 및 확정 실패 재시도 서비스에 전달합니다. 선택 기준 시각으로 판정합니다.
  */
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-07
+ * 기능: 지급 지시 이체를 같은 출금·수취 계좌끼리 묶어 계정계에 한 번에 송금하도록 바꿨습니다(건별 이체·원장 기록은 유지).
+ */
 package com.woori.wooriduri.settlement.service;
 
 import com.woori.wooriduri.corebank.dto.CoreTransferResponse;
@@ -79,23 +84,36 @@ public class SettlementPayoutDispatchService {
             }
             after=ids.getLast();
         }
-        after=0;
-        while (true) {
-            var ids=instructions.findPendingAfter(after);
-            if (ids.isEmpty()) break;
-            for (long id : ids) {
-                try {
-                    var response=transfers.execute(ACTOR,"settlement-payout-"+id,Long.toString(id));
-                    if ("SUCCEEDED".equals(response.status())) paid++;
-                    else { failed++;reasons.merge("TRANSFER_"+response.status(),1,Integer::sum); }
-                } catch (CoreDepositException error) {
-                    // 업무 차단만 집계한다. DB·예상 밖 오류는 전파하고 재실행 시 미완료 지시부터 다시 확인한다.
-                    failed++;reasons.merge(error.code(),1,Integer::sum);
-                }
-            }
-            after=ids.getLast();
+        for (var group : instructions.findPendingGroups()) {
+            int[] counts=transferGroup(group,reasons);
+            paid+=counts[0];failed+=counts[1];
         }
         return new Result(prepared,created,paid,blocked,failed,Map.copyOf(reasons));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 같은 계좌로 가는 지급 지시를 한 번에 송금하고, 그중 한 건이라도 업무상 막히면 묶음을 되돌린 뒤 한 건씩 다시 보내 막힌 건만 남깁니다. 돌려주는 값은 [지급, 실패] 건수입니다.
+     */
+    private int[] transferGroup(List<Long> ids,Map<String,Integer> reasons) {
+        try {
+            var batch=transfers.executeBatch(ACTOR,"settlement-payout-",ids);
+            return new int[] {batch.paidCount(),0};
+        } catch (CoreDepositException error) {
+            if (ids.size()==1) { reasons.merge(error.code(),1,Integer::sum); return new int[] {0,1}; }
+        }
+        int paid=0,failed=0;
+        for (long id : ids) {
+            try {
+                // 한 건짜리 묶음으로 보낸다. 성공하면 묶음 송금 1건, 막히면 그 건만 실패로 센다.
+                paid+=transfers.executeBatch(ACTOR,"settlement-payout-",List.of(id)).paidCount();
+            } catch (CoreDepositException error) {
+                // 업무 차단만 집계한다. DB·예상 밖 오류는 전파하고 재실행 시 미완료 지시부터 다시 확인한다.
+                failed++;reasons.merge(error.code(),1,Integer::sum);
+            }
+        }
+        return new int[] {paid,failed};
     }
 
     /**

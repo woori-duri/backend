@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
  * 날짜: 2026-12-07
- * 기능: 정산 운영 실시간 처리 로그용으로 PG 마감·대외계 수집·계정계 입금·정산 단계·송금·환불의 누적 건수와 금액을 한국어 항목으로 묶어 돌려줍니다.
+ * 기능: 정산 운영 실시간 처리 로그용으로 PG 마감·대외계 수집·계정계 입금·정산 단계·계좌별 묶음 송금·건별 원장·환불의 누적 건수와 금액을 한국어 항목으로 묶어 돌려주고, 정산 이력 중 ④ 지급 단계에서 생기는 입금 대사·지급 점검·지급 지시는 지급으로 분류합니다.
  */
 package com.woori.wooriduri.analytics.service;
 
@@ -13,6 +13,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,12 +53,18 @@ public class OperationActivityService {
             Map.entry("PG_PAYMENT_RECONCILED", "결제별 입금 귀속"),
             Map.entry("PAYOUT_CHECK_CHANGED", "지급 점검"),
             Map.entry("PAYOUT_INSTRUCTED", "지급 지시 생성"));
+    /** 정산 이력 중 ③ 정산이 아니라 ④ 지급 단계에서 생기는 항목. */
+    private static final Set<String> PAYOUT_STEP_EVENTS = Set.of(
+            "FUNDING_RECONCILED", "PG_PAYMENT_RECONCILED", "PAYOUT_CHECK_CHANGED", "PAYOUT_INSTRUCTED");
     private static final Map<String, String> RECONCILIATION = Map.of(
             "MATCHED", "입금 대사 일치",
             "MISMATCH", "입금 대사 불일치");
     private static final Map<String, String> TRANSFERS = Map.of(
-            "MERCHANT", "입점사 계좌로 송금",
-            "PLATFORM", "플랫폼 계좌로 수수료 송금");
+            "MERCHANT", "입점사 지급 건별 원장 기록",
+            "PLATFORM", "플랫폼 수수료 건별 원장 기록");
+    private static final Map<String, String> BATCHES = Map.of(
+            "MERCHANT", "입점사 계좌로 묶음 송금",
+            "PLATFORM", "플랫폼 계좌로 수수료 묶음 송금");
     private static final Map<String, String> REFUNDS = Map.of(
             "REQUESTED", "환불 요청 접수",
             "HELD", "환불 보류",
@@ -83,8 +91,10 @@ public class OperationActivityService {
         add(metrics, "PG", "pg-fund", PG_FUND, repository::pgFund);
         add(metrics, "수집", "message", MESSAGES, repository::interfaceMessages);
         add(metrics, "입금", "deposit", Map.of(), repository::deposits);
-        add(metrics, "정산", "event", EVENTS, repository::settlementEvents);
+        add(metrics, type -> PAYOUT_STEP_EVENTS.contains(type) ? "지급" : "정산", "event", EVENTS,
+                repository::settlementEvents);
         add(metrics, "지급", "reconcile", RECONCILIATION, repository::depositReconciliations);
+        add(metrics, "지급", "batch", BATCHES, repository::transferBatches);
         add(metrics, "지급", "transfer", TRANSFERS, repository::transfers);
         add(metrics, "지급", "transfer-failed", Map.of("FAILED", "송금 실패"), repository::failedTransfers);
         add(metrics, "환불", "return", Map.of("RETURNED", "계정계 반환 완료"), repository::bankReturns);
@@ -94,6 +104,16 @@ public class OperationActivityService {
 
     private static void add(List<Metric> metrics, String group, String prefix, Map<String, String> labels,
                             Supplier<List<Row>> query) {
+        add(metrics, type -> group, prefix, labels, query);
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 조회한 행마다 항목 이름을 붙이고, 행의 종류에 따라 처리 단계(정산·지급 등)를 정해 로그 항목으로 담습니다.
+     */
+    private static void add(List<Metric> metrics, Function<String, String> group, String prefix,
+                            Map<String, String> labels, Supplier<List<Row>> query) {
         List<Row> rows;
         try {
             rows = query.get();
@@ -109,7 +129,7 @@ public class OperationActivityService {
                     ? row.name().replaceFirst("^모의 재원\\s*", "") + " PG 송금 입금 반영(대사 전)"
                     : labels.getOrDefault(row.type(), row.type());
             String key = prefix + ":" + row.type() + (row.name() == null ? "" : ":" + row.name());
-            metrics.add(new Metric(key, group, label, row.count(),
+            metrics.add(new Metric(key, group.apply(row.type()), label, row.count(),
                     row.amount() == null ? null : row.amount().toPlainString()));
         }
     }

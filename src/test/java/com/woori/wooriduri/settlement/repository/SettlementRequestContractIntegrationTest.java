@@ -551,8 +551,10 @@ class SettlementRequestContractIntegrationTest {
         // 이 테스트가 만든 항목과 지시만 전달한다. 기존 DB의 실제 지급 지시는 호출하지 않는다.
         org.mockito.Mockito.doAnswer(call -> ((Long)call.getArgument(0))<id?java.util.List.of(id):java.util.List.of())
             .when(instructions).findPayableAfter(org.mockito.ArgumentMatchers.anyLong());
-        org.mockito.Mockito.doAnswer(call -> bank.queryForList("SELECT payout_id FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=? AND payout_id>? AND status IN ('SCHEDULED','RESERVED') ORDER BY payout_id LIMIT 100",Long.class,id,call.getArgument(0)))
-            .when(instructions).findPendingAfter(org.mockito.ArgumentMatchers.anyLong());
+        // 최종관 2026-12-07: 지급은 같은 계좌끼리 묶어 보내므로, 이 테스트가 만든 지시만 수취 계좌별 묶음으로 돌려준다.
+        org.mockito.Mockito.doAnswer(call -> bank.query("SELECT to_account_id, GROUP_CONCAT(payout_id ORDER BY payout_id) FROM bank_settlement_db.settlement_payout_instruction WHERE seller_settlement_item_id=? AND status IN ('SCHEDULED','RESERVED') GROUP BY from_account_id, to_account_id ORDER BY to_account_id",
+                (rs, n) -> java.util.Arrays.stream(rs.getString(2).split(",")).map(Long::valueOf).toList(),id))
+            .when(instructions).findPendingGroups();
         var service=new com.woori.wooriduri.settlement.service.SettlementPayoutDispatchService(
             instructions,payoutCheck,coreTransfers,bankSource,new tools.jackson.databind.ObjectMapper());
         var first=service.dispatchPayable();
