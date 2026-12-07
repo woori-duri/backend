@@ -1,0 +1,58 @@
+name: monitoring
+services:
+  prometheus:
+    image: prom/prometheus@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+    ports:
+      - "127.0.0.1:9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+  grafana:
+    image: grafana/grafana@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/benchmark-dashboards:ro
+    depends_on:
+      - prometheus
+  spring:
+    profiles: [local-spring]
+    build:
+      context: ..
+    image: wooriduri-spring:monitoring-local
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      MANAGEMENT_SERVER_ADDRESS: "0.0.0.0"
+      BANK_DATASOURCE_URL: "jdbc:mysql://host.docker.internal:3307/bank_settlement_db?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
+      PG_DATASOURCE_URL: "jdbc:mysql://host.docker.internal:3308/pg_db?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
+      PLATFORM_DATASOURCE_URL: "jdbc:mysql://host.docker.internal:3309/platform_db?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
+      APP_SETTLEMENT_AUTO_PROCESSING_ENABLED: "false"
+      APP_EXTERNAL_AUTO_IMPORT_ENABLED: "false"
+      APP_EXTERNAL_MOCK_PG_SETTLEMENT_SCHEDULED: "false"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:18081:8081"
+volumes:
+  prometheus-data:
+    external: true
+    name: monitoring_prometheus-data
+  grafana-data:
+    external: true
+    name: monitoring_grafana-data

@@ -1,0 +1,20 @@
+apiVersion: 1
+datasources:
+  - name: prometheus
+    uid: bg68h95ldavpcb
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s
+  - name: Settlement Benchmark Prometheus
+    uid: settlement-benchmark-prom
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: false
+    editable: false
+    jsonData:
+      timeInterval: 15s

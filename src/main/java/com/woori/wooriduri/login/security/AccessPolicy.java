@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-06
- * 기능: API별 접근 규칙표를 보관하고, 요청자가 그 API를 쓸 수 있는지(허용·로그인 필요·권한 없음) 판정합니다. 권한별 대시보드(정산·템플릿·플랫폼·입점사), 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌, 입점자·플랫폼 문의와 은행 문의함, 로그인 없는 도입 전 체험과 도입 신청 처리 규칙을 포함합니다.
+ * 날짜: 2026-12-07
+ * 기능: API별 접근 규칙표를 보관하고, 요청자가 그 API를 쓸 수 있는지(허용·로그인 필요·권한 없음) 판정합니다. 권한별 대시보드(정산·템플릿·플랫폼·입점사), 플랫폼 운영자 화면, 입점자 정산 예정·내역·명세서·지급 계좌, 입점자·플랫폼 문의와 은행 문의함, 로그인 없는 도입 전 체험과 도입 신청 처리 규칙, 승인 담당의 플랫폼 입점사·계약 조회, 정산 담당의 실시간 처리 로그 조회를 포함합니다.
  */
 package com.woori.wooriduri.login.security;
 
@@ -64,7 +64,8 @@ public class AccessPolicy {
 
             // 플랫폼 등록·계약: 등록 담당자가 신청·작성하고 승인 담당자가 결정합니다.
             AccessRule.of("GET", REGIST + "/platforms", ROLES, REGISTRAR),
-            AccessRule.of("GET", REGIST + "/platforms/{id}/merchants", ROLES, REGISTRAR),
+            // 최종관 2026-12-06: 승인 담당도 플랫폼 템플릿 심사 때 입점사·계약을 읽을 수 있게 조회를 허용한다.
+            AccessRule.of("GET", REGIST + "/platforms/{id}/merchants", ROLES, REGISTRAR, APPROVER),
             AccessRule.of("GET", REGIST + "/bank-platforms/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
             AccessRule.of("GET", REGIST + "/templates", ROLES, REGISTRAR, APPROVER, OPERATOR),
             AccessRule.of("POST", REGIST + "/templates/request-review", ROLES, REGISTRAR),
@@ -95,6 +96,9 @@ public class AccessPolicy {
             AccessRule.of("GET", "/api/analytics/platform/**", ROLES, PLATFORM),
             // 입점자 화면(정산 예정·내역·명세서·지급 계좌): 로그인한 입점사 것만(서버가 세션으로 거름).
             AccessRule.of("GET", "/api/analytics/merchant/**", ROLES, MERCHANT),
+
+            // 담당자: 최종관 / 날짜: 2026-12-07 / 정산 운영 실시간 처리 로그(처리 건수·금액)는 정산 담당자만 봅니다.
+            AccessRule.of("GET", "/api/analytics/operations/activity", ROLES, OPERATOR),
 
             // 리포트: 은행 담당자 3명 모두 조회합니다. analytics 기능의 API가 아직 없어 주소를 미리 잡아 둡니다.
             AccessRule.of("GET", "/api/analytics/**", ROLES, REGISTRAR, APPROVER, OPERATOR),

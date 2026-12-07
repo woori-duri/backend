@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-04
- * 기능: 아직 입금하지 않은 PG 모의 송금 완료 기록만 검증해 계정계 입금 처리에 전달합니다.
+ * 날짜: 2026-12-07
+ * 기능: 아직 입금하지 않은 PG 모의 송금 완료 기록만 서명과 내용을 검증해 계정계 입금 처리에 전달합니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -32,6 +32,7 @@ public class PgRemittanceImportService {
 
     private final JdbcTemplate pg;
     private final JdbcTemplate bank;
+    private final PgMessageSigner signer;
     private final PgFundingAccountLookup accounts;
     private final CoreDepositService deposits;
     private final ObjectMapper json;
@@ -39,9 +40,11 @@ public class PgRemittanceImportService {
 
     public PgRemittanceImportService(@Qualifier("pgJdbcTemplate") JdbcTemplate pg,
             @Qualifier("bankJdbcTemplate") JdbcTemplate bank,
-            @Qualifier("bankDataSource") DataSource bankDataSource, CoreDepositService deposits, ObjectMapper json, PgFundingAccountLookup accounts) {
+            @Qualifier("bankDataSource") DataSource bankDataSource, CoreDepositService deposits, ObjectMapper json, PgFundingAccountLookup accounts,
+            PgMessageSigner signer) {
         this.pg = pg;
         this.bank = bank;
+        this.signer = signer;
         this.accounts = accounts;
         this.deposits = deposits;
         this.json = json;
@@ -107,8 +110,16 @@ public class PgRemittanceImportService {
         return IntStream.range(0, rows.size()).filter(i -> !deposited.contains(references.get(i))).mapToObj(rows::get).toList();
     }
 
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 송금 완료 전문의 서명과 PG·재원 계좌를 확인한 뒤 계정계에 입금을 요청합니다. 서명이 틀리면 입금하지 않습니다.
+     */
     private void post(Source source) {
         JsonNode body = json.readTree(source.payload());
+        if (!signer.accepts(signer.verify(body))) {
+            throw new InvalidRemittance("PG 전문 서명이 없거나 올바르지 않습니다.");
+        }
         String reference = text(body, "bank_transaction_ref", 100);
         String batch = text(body, "batch_id", 100);
         String amount = text(body, "amount", 19);

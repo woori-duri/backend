@@ -361,6 +361,15 @@ CREATE TABLE `bank_settlement_db`.`platform_merchant_contract` (
   `created_at` DATETIME(3) NOT NULL,
   `merchant_id` BIGINT NOT NULL,
   `status` VARCHAR(20) NOT NULL,
+  -- 최종관 2026-12-06: 7-2 전환 때 빠진 계약서 원문·항목 문구·AI 대조 결과 칸을 되살린다. 정산 계산에는 쓰지 않는다.
+  `source_text` LONGTEXT NULL COMMENT '계약서 원문(개발용 합성 계약서). AI 대조 입력',
+  `recipients_text` TEXT NULL COMMENT '제1조 수취 대상 수정 문구',
+  `fee_policy_text` TEXT NULL COMMENT '제2조 수수료 수정 문구',
+  `confirm_rule_text` TEXT NULL COMMENT '제3조 거래 확정 수정 문구',
+  `settlement_cycle_text` TEXT NULL COMMENT '제4조 지급기한 수정 문구',
+  `refund_policy_text` TEXT NULL COMMENT '제5조 취소·환불 수정 문구',
+  `hold_policy_text` TEXT NULL COMMENT '제6조 지급보류 수정 문구',
+  `comparison_result` JSON NULL COMMENT '계약서 원문과 플랫폼 정책의 AI 대조 결과',
   PRIMARY KEY (`contract_id`),
   UNIQUE KEY `uk_platform_merchant_contract_01` (platform_id,merchant_id,contract_version),
   KEY `idx_platform_merchant_contract_01` (platform_id,merchant_id,status),
@@ -2760,6 +2769,57 @@ COMMIT;
 DROP TEMPORARY TABLE added_mock_account;
 DROP TEMPORARY TABLE added_platform_policy;
 
+-- 담당자: 최종관
+-- 날짜: 2026-12-06
+-- 기능: 모든 입점사 계약에 개발용 합성 계약서 원문(제1조~제6조)을 넣습니다. 문구는 각 계약의 수수료·확정 기준·지급기한·환불·보류 값에서 만들어 계약 데이터와 어긋나지 않게 하고, AI 대조는 이 원문을 플랫폼 정책과 비교합니다.
+USE bank_settlement_db;
+SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin;
+START TRANSACTION;
+UPDATE platform_merchant_contract c
+JOIN platform p ON p.platform_id = c.platform_id
+JOIN merchant m ON m.merchant_id = c.merchant_id
+SET c.source_text = CONCAT_WS('\n',
+  '우리두리정산 개발용 합성 계약서 (실제 계약 또는 법적 기준 아님)',
+  CONCAT('플랫폼: ', p.platform_name, ' (', p.platform_code, ')'),
+  CONCAT('계약 적용 대상: ', m.merchant_name, ' (', m.merchant_code, ')'),
+  CONCAT('계약 판본: ', c.contract_version),
+  CONCAT('적용 시작일: ', DATE_FORMAT(c.created_at, '%Y-%m-%d'), ' (종료일 미정)'),
+  CONCAT('제1조 수취 대상: ',
+    CASE WHEN JSON_CONTAINS(JSON_EXTRACT(c.recipients, '$.selected'), '"PLATFORM"')
+          AND JSON_CONTAINS(JSON_EXTRACT(c.recipients, '$.selected'), '"MERCHANT"')
+         THEN CONCAT('정산 원금 중 플랫폼 수수료는 플랫폼에, 나머지는 해당 입점사(', CASE WHEN p.platform_code LIKE 'PLT-PHM-%' THEN '의약품 공급사' ELSE '항공사' END, ')에 지급한다.')
+         ELSE CONCAT('정산 원금 전액을 해당 입점사(', CASE WHEN p.platform_code LIKE 'PLT-PHM-%' THEN '의약품 공급사' ELSE '항공사' END, ')에 지급한다.') END),
+  CONCAT('제2조 수수료: 정산 기준액의 ',
+    TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST(c.fee_bps / 100 AS CHAR))), '% (', c.fee_bps,
+    'bp, 부가세 포함)를 플랫폼 수수료로 하며 원 미만은 절사한다. PG 수수료와 추가 할인 차감은 0원으로 한다.'),
+  CONCAT('제3조 거래 확정: ',
+    CASE CAST(JSON_UNQUOTE(JSON_EXTRACT(c.confirm_rule, '$.event')) AS CHAR) COLLATE utf8mb4_0900_bin
+      WHEN 'FLIGHT_COMPLETED' THEN '플랫폼의 항공편 탑승 완료 통지'
+      WHEN 'DELIVERY_COMPLETED' THEN '플랫폼의 의약품 납품 검수 완료 통지'
+      WHEN 'PAYMENT_APPROVED' THEN 'PG의 결제 승인 통지'
+      ELSE CAST(JSON_UNQUOTE(JSON_EXTRACT(c.confirm_rule, '$.event')) AS CHAR) COLLATE utf8mb4_0900_bin END,
+    CASE WHEN COALESCE(JSON_EXTRACT(c.confirm_rule, '$.days'), 0) > 0
+         THEN CONCAT(' 후 ', CAST(JSON_EXTRACT(c.confirm_rule, '$.days') AS CHAR) COLLATE utf8mb4_0900_bin, '일이 지난 거래를')
+         ELSE '가 확인된 거래를' END,
+    ' 정산 대상으로 확정한다.'),
+  CONCAT('제4조 지급기한: 거래 확정 후 ', CAST(JSON_EXTRACT(c.settlement_cycle, '$.payout_days') AS CHAR) COLLATE utf8mb4_0900_bin,
+    CASE WHEN CAST(JSON_UNQUOTE(JSON_EXTRACT(c.settlement_cycle, '$.day_basis')) AS CHAR) COLLATE utf8mb4_0900_bin LIKE 'CALENDAR%' THEN '일(달력일)' ELSE '영업일' END,
+    ' 이내에 지급하며 실제 지급 가능 여부는 은행 검증에 따른다.'),
+  CONCAT('제5조 취소·환불: ',
+    CASE WHEN JSON_TYPE(c.refund_policy) COLLATE utf8mb4_bin = 'ARRAY' AND JSON_LENGTH(c.refund_policy) > 0
+         THEN CONCAT('환불 요청 시점에 따라 결제일로부터 ',
+           (SELECT GROUP_CONCAT(CONCAT(r.days, '일 이내 수수료 ', r.rate, '%') ORDER BY r.days SEPARATOR ', ')
+              FROM JSON_TABLE(c.refund_policy, '$[*]' COLUMNS (days INT PATH '$.days', rate VARCHAR(16) COLLATE utf8mb4_0900_bin PATH '$.fee_rate_percent')) r),
+           '를 적용하고, 환불이 승인되면 7영업일 이내에 소비자에게 환급한다. 지급 전 취소 요청은 은행이 심사한다.')
+         ELSE '지급 전 전액 취소 요청은 은행이 심사하며, 시점별 취소·환불 수수료는 따로 정하지 않는다. 환불이 승인되면 7영업일 이내에 소비자에게 환급한다.' END),
+  CONCAT('제6조 지급보류: ',
+    CASE WHEN JSON_EXTRACT(c.hold_policy, '$.enabled') = TRUE
+         THEN CONCAT('정산 회차마다 지급액의 ', CAST(COALESCE(JSON_EXTRACT(c.hold_policy, '$.rate_percent'), JSON_EXTRACT(c.hold_policy, '$.hold_rate'), 0) AS CHAR) COLLATE utf8mb4_0900_bin,
+           '%를 지급보류하고, 결제 취소·차지백 위험이 해소되면 해제한다.')
+         ELSE '정기 지급보류는 두지 않는다. 결제 취소 또는 주문 금액 불일치가 확인된 건만 지급보류하고 사유를 통지한다.' END)
+)
+WHERE c.source_text IS NULL;
+COMMIT;
 
 -- =====================================================================
 -- 우리두리정산 | 정보계 서비스 시연용 합성 데이터 v1

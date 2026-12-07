@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: aws
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: wooriduri-spring
+    metrics_path: /actuator/prometheus
+    static_configs:
+      # wooriduri-spring-a: private address in the same VPC.
+      # Update this address if the Spring EC2 is replaced.
+      # Spring must publish management port 8081 and bind it to 0.0.0.0.
+      # Allow TCP 8081 only from wooriduri-sg-monitoring.
+      - targets: ["10.0.136.206:8081"]
+        labels:
+          environment: aws

@@ -85,5 +85,11 @@ Desktop.ini
 .env-*
 *.sql.gz
 *.dump
-*.pem.aws/
-*.sh 
+*.pem
+.aws/
+.ssh/
+
+# Local monitoring test artifacts and recovery backups.
+/monitoring/k6/
+/monitoring/backups/
+/monitoring/aws/secrets/
