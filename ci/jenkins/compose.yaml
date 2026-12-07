@@ -1,0 +1,103 @@
+# Restore the existing JENKINS_HOME before starting Jenkins.
+# Keep automatic triggers disabled until jobs, credentials and IAM are verified.
+# EC2 metadata must use IMDSv2 with response hop limit 2 for Docker access.
+name: wooriduri-jenkins
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  jenkins:
+    build:
+      context: .
+    image: wooriduri-jenkins:aws
+    restart: unless-stopped
+    mem_limit: 3g
+    environment:
+      JAVA_OPTS: "-Xms512m -Xmx2g"
+      AWS_CONFIG_FILE: /etc/jenkins/aws-config
+      AWS_SHARED_CREDENTIALS_FILE: /dev/null
+      AWS_DEFAULT_REGION: ap-northeast-2
+    # Initially access through SSM. ALB exposure is a separate step.
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - jenkins-home:/var/jenkins_home
+      - type: bind
+        source: ./aws-config
+        target: /etc/jenkins/aws-config
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      bank-db:
+        condition: service_healthy
+      pg-db:
+        condition: service_healthy
+      platform-db:
+        condition: service_healthy
+    logging: *logging
+
+  bank-db:
+    image: mysql:8.4
+    restart: unless-stopped
+    mem_limit: 768m
+    environment:
+      MYSQL_ROOT_PASSWORD: ${BANK_MYSQL_ROOT_PASSWORD:?Set the test bank DB password}
+      TZ: UTC
+    volumes:
+      - bank-test-data:/var/lib/mysql
+      - ../../mysql/init/bank:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 30
+    logging: *logging
+
+  pg-db:
+    image: mysql:8.4
+    restart: unless-stopped
+    mem_limit: 768m
+    environment:
+      MYSQL_ROOT_PASSWORD: ${PG_MYSQL_ROOT_PASSWORD:?Set the test PG DB password}
+      TZ: UTC
+    volumes:
+      - pg-test-data:/var/lib/mysql
+      - ../../mysql/init/pg:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 30
+    logging: *logging
+
+  platform-db:
+    image: mysql:8.4
+    restart: unless-stopped
+    mem_limit: 768m
+    environment:
+      MYSQL_ROOT_PASSWORD: ${PLATFORM_MYSQL_ROOT_PASSWORD:?Set the test platform DB password}
+      TZ: UTC
+    volumes:
+      - platform-test-data:/var/lib/mysql
+      - ../../mysql/init/platform:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 30
+    logging: *logging
+
+volumes:
+  jenkins-home:
+    name: wooriduri_jenkins_home
+  bank-test-data:
+  pg-test-data:
+  platform-test-data:
