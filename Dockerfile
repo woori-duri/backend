@@ -19,5 +19,5 @@ WORKDIR /app
 COPY --from=build --chown=spring:spring /out/app.jar ./app.jar
 
 USER spring:spring
-EXPOSE 8080
+EXPOSE 8080 8081
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]
