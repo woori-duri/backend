@@ -1,7 +1,7 @@
 /**
  * 담당자: 최윤하
- * 날짜: 2026-12-06
- * 기능: 검증된 은행 사용자 요청을 허용된 개별 분석 경로 또는 기존 통합 경로로 전달합니다.
+ * 날짜: 2026-12-07
+ * 기능: 검증된 은행 사용자 요청을 정보계 리포트와 금융 AI 분석 경로로 전달합니다.
  */
 package com.woori.wooriduri.analytics.controller;
 
@@ -13,6 +13,9 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+
+import tools.jackson.databind.json.JsonMapper;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,6 +25,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -35,6 +40,8 @@ public class BankReportController {
     private static final List<String> REPORT_FILTERS =
             List.of("start_date", "end_date", "industry", "platform_id", "merchant_id", "horizon");
 
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3))
             .build();
@@ -42,7 +49,7 @@ public class BankReportController {
     private final String internalKey;
 
     public BankReportController(
-            @Value("${app.analytics.url:http://127.0.0.1:8000}") URI analyticsUrl,
+            @Value("${APP_ANALYTICS_URL:${app.analytics.url:http://127.0.0.1:8000}}") URI analyticsUrl,
             @Value("${ANALYTICS_INTERNAL_KEY:}") String internalKey) {
         this.analyticsUrl = analyticsUrl;
         this.internalKey = internalKey;
@@ -55,6 +62,39 @@ public class BankReportController {
      */
     @GetMapping("/{report:filters|statistics|models|forecast|anomalies|merchant-clustering|payment-clustering|association-rules}")
     public ResponseEntity<byte[]> getReport(@PathVariable("report") String report, HttpServletRequest request) {
+        return forward(buildRequest(report, request, bankRole(request)));
+    }
+
+    /**
+     * 담당자: 최윤하
+     * 날짜: 2026-12-07
+     * 기능: 은행 로그인 역할과 검증된 질문 하나를 금융 AI 서버로 전달합니다.
+     */
+    @PostMapping(value = "/chat", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<byte[]> chat(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        String role = bankRole(request);
+        if (body.size() != 1 || !(body.get("question") instanceof String question)
+                || question.isBlank() || question.codePointCount(0, question.length()) > 1000) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid question");
+        }
+        var target = UriComponentsBuilder.fromUri(analyticsUrl).pathSegment("api", "analytics", "chat").build().toUri();
+        byte[] payload = JSON.writeValueAsBytes(Map.of("question", question.strip()));
+        return forward(HttpRequest.newBuilder(target)
+                .timeout(Duration.ofSeconds(210))
+                .header("Accept", MediaType.APPLICATION_JSON_VALUE)
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .header("X-Analytics-Key", internalKey)
+                .header("X-Analytics-Role", role)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
+                .build());
+    }
+
+    /**
+     * 담당자: 최윤하
+     * 날짜: 2026-12-07
+     * 기능: 세션이 확인한 은행 역할과 서비스 인증 설정을 검사합니다.
+     */
+    private String bankRole(HttpServletRequest request) {
         if (!(request.getUserPrincipal() instanceof LoginPrincipal principal)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
@@ -65,8 +105,15 @@ public class BankReportController {
         if (internalKey.isBlank()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Analytics credentials are unavailable");
         }
+        return principal.role().name();
+    }
 
-        HttpRequest outbound = buildRequest(report, request, principal.role().name());
+    /**
+     * 담당자: 최윤하
+     * 날짜: 2026-12-07
+     * 기능: 기존 내부 리포트 응답 정책으로 정보계 응답을 중계합니다.
+     */
+    private ResponseEntity<byte[]> forward(HttpRequest outbound) {
         try {
             var response = client.send(outbound, HttpResponse.BodyHandlers.ofByteArray());
             int status = response.statusCode();

@@ -99,6 +99,8 @@ public class AccessPolicy {
             // 리포트: 은행 담당자 3명 모두 조회합니다. analytics 기능의 API가 아직 없어 주소를 미리 잡아 둡니다.
             AccessRule.of("GET", "/api/analytics/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
             AccessRule.of("GET", "/api/reports/**", ROLES, REGISTRAR, APPROVER, OPERATOR),
+            // 담당자: 최윤하 | 날짜: 2026-12-07 | 기능: 은행 리포트 역할에 금융 AI 질문 API를 허용합니다.
+            AccessRule.of("POST", "/api/reports/analytics/chat", ROLES, REGISTRAR, APPROVER, OPERATOR),
 
             // 계정계: 사람은 조회만, 돈을 움직이는 요청은 내부 시스템만
             AccessRule.of("GET", "/api/core/transfers/by-instruction", ROLES, SETTLEMENT_INTERNAL),
