@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-06
- * 기능: 정산 운영 화면의 날짜별 단계 버튼을 날짜와 단계 순서대로 한 서버에서만 실행하게 하고, 시작일과 진행 상태, 날짜별 지급 처리 구간을 관리하며 화면에 보이는 안내 문구에 "시연"을 쓰지 않습니다.
+ * 날짜: 2026-12-07
+ * 기능: 정산 운영 화면의 날짜별 단계 버튼을 날짜와 단계 순서대로 한 서버에서만 실행하게 하고, 시작일과 진행 상태·지금 실행 중인 단계, 날짜별 지급 처리 구간을 관리하며 화면에 보이는 안내 문구에 "시연"을 쓰지 않습니다.
  */
 package com.woori.wooriduri.external.service;
 
@@ -72,9 +72,9 @@ public class DemoFlowService {
      */
     public <T> T run(LocalDate date, Step step, Supplier<T> action, Predicate<T> succeeded) {
         if (!checksOrder) {
-            return locked(action);
+            return locked(date, step.name(), action);
         }
-        return locked(() -> {
+        return locked(date, step.name(), () -> {
             DemoProgressResponse now = progress();
             if (now.startDate() == null) {
                 throw new DemoRuleException("START_REQUIRED", "정산 시작일을 먼저 정해 주세요.");
@@ -98,17 +98,18 @@ public class DemoFlowService {
 
     /**
      * 담당자: 최종관
-     * 날짜: 2026-12-03
-     * 기능: 저장된 완료 기록으로 다음에 실행할 날짜와 단계를 계산합니다.
+     * 날짜: 2026-12-07
+     * 기능: 저장된 완료 기록으로 다음에 실행할 날짜와 단계를 계산하고, 다른 담당자가 실행 중인 단계가 있으면 함께 돌려줍니다.
      */
     public DemoProgressResponse progress() {
         if (!checksOrder) {
-            return new DemoProgressResponse(false, null, null, null, List.of());
+            return new DemoProgressResponse(false, null, null, null, List.of(), null);
         }
         createTables();
+        var running = running();
         var starts = bank.queryForList("SELECT start_date FROM wooriduri_demo.start_point", LocalDate.class);
         if (starts.isEmpty()) {
-            return new DemoProgressResponse(true, null, null, null, List.of());
+            return new DemoProgressResponse(true, null, null, null, List.of(), running);
         }
         var completed = bank.query("""
             SELECT business_date, step FROM wooriduri_demo.progress ORDER BY business_date, completed_at
@@ -117,7 +118,7 @@ public class DemoFlowService {
         while (true) {
             for (Step step : Step.values()) {
                 if (!completed.contains(new Completed(date, step.name()))) {
-                    return new DemoProgressResponse(true, starts.getFirst(), date, step.name(), completed);
+                    return new DemoProgressResponse(true, starts.getFirst(), date, step.name(), completed, running);
                 }
             }
             date = date.plusDays(1);
@@ -162,7 +163,7 @@ public class DemoFlowService {
         if (!checksOrder) {
             throw new DemoRuleException("DEMO_DISABLED", "자동 마감·수집이 켜져 있어 날짜별 정산을 시작할 수 없습니다.");
         }
-        return locked(() -> {
+        return locked(date, "START", () -> {
             if (!progress().completed().isEmpty()) {
                 throw new DemoRuleException("ALREADY_STARTED", "이미 진행 중인 날짜별 정산이 있습니다.");
             }
@@ -204,10 +205,34 @@ public class DemoFlowService {
                 business_date DATE NOT NULL, step VARCHAR(16) NOT NULL, completed_at DATETIME(3) NOT NULL,
                 PRIMARY KEY (business_date, step))
             """);
+        // 실행 중 표시. 잠금을 잡은 동안만 한 줄이 있고, 끝나면 지운다.
+        bank.execute("""
+            CREATE TABLE IF NOT EXISTS wooriduri_demo.running (
+                id TINYINT PRIMARY KEY, business_date DATE NOT NULL, step VARCHAR(16) NOT NULL,
+                started_at DATETIME(3) NOT NULL)
+            """);
     }
 
-    /** 서버가 두 대여도 시연 작업은 하나만 실행되도록 은행 DB의 이름 잠금을 쓴다. 연결이 끊기면 자동으로 풀린다. */
-    private <T> T locked(Supplier<T> action) {
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 지금 실행 중인 날짜와 단계를 돌려줍니다. 서버가 도중에 꺼져 기록만 남은 경우는 잠금이 풀려 있으므로 실행 중으로 보지 않습니다.
+     */
+    private DemoProgressResponse.Running running() {
+        var rows = bank.query("""
+            SELECT business_date, step, started_at FROM wooriduri_demo.running
+            WHERE id = 1 AND IS_USED_LOCK('wooriduri_demo') IS NOT NULL
+            """, (rs, i) -> new DemoProgressResponse.Running(rs.getObject(1, LocalDate.class), rs.getString(2),
+                rs.getObject(3, LocalDateTime.class).toInstant(ZoneOffset.UTC)));
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 서버가 두 대여도 날짜별 작업은 하나만 실행되도록 은행 DB의 이름 잠금을 잡고, 잠근 동안 다른 화면이 볼 수 있게 실행 중인 날짜와 단계를 기록합니다.
+     */
+    private <T> T locked(LocalDate date, String step, Supplier<T> action) {
         return bank.execute((ConnectionCallback<T>) connection -> {
             try (var statement = connection.createStatement()) {
                 try (var result = statement.executeQuery("SELECT GET_LOCK('wooriduri_demo', 0)")) {
@@ -216,9 +241,18 @@ public class DemoFlowService {
                     }
                 }
                 try {
+                    createTables();
+                    bank.update("""
+                        REPLACE INTO wooriduri_demo.running (id, business_date, step, started_at)
+                        VALUES (1, ?, ?, UTC_TIMESTAMP(3))
+                        """, date, step);
                     return action.get();
                 } finally {
-                    statement.execute("SELECT RELEASE_LOCK('wooriduri_demo')");
+                    try {
+                        bank.update("DELETE FROM wooriduri_demo.running WHERE id = 1");
+                    } finally {
+                        statement.execute("SELECT RELEASE_LOCK('wooriduri_demo')");
+                    }
                 }
             }
         });
