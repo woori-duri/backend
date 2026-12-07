@@ -3,6 +3,11 @@
  * 날짜: 2026-12-03
  * 기능: 기존 계약서 원문을 정책과 AI 대조하고 계약서 한 건의 수정안을 저장합니다.
  */
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-07
+ * 기능: AI 대조에서 불합이 나오면 담당자가 승인된 계약서도 직접 고칠 수 있도록, 종료(RETIRED) 판본을 뺀 모든 계약서의 원문·항목 수정을 허용하도록 바꿨습니다.
+ */
 package com.woori.wooriduri.regist.service;
 
 import com.woori.wooriduri.regist.client.ClaudeClient;
@@ -22,6 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class ContractReviewService {
+    private static final Set<String> EDITABLE_STATUSES = Set.of("DRAFT", "REJECTED", "IN_REVIEW", "APPROVED");
     private static final List<String> FIELDS = List.of("recipients_text", "fee_policy_text", "confirm_rule_text",
             "settlement_cycle_text", "refund_policy_text", "hold_policy_text");
     private final JdbcTemplate bankJdbc;
@@ -75,11 +81,12 @@ public class ContractReviewService {
      * 날짜: 2026-12-03
      * 기능: 초안 계약서 한 건의 원문과 여섯 항목 수정안을 함께 저장하고 기존 대조 결과를 무효화합니다.
      */
+    // 최종관 2026-12-07: 승인·심사 중 계약서도 담당자가 대조 결과를 보고 고칠 수 있게 하고, 종료 판본만 막는다. 고치면 대조 결과는 지워져 다시 대조해야 한다.
     @Transactional
     public Map<String, Object> update(long contractId, Map<String, Object> draft) {
         Map<String, Object> previous = contract(contractId);
-        if (!Set.of("DRAFT", "REJECTED").contains(String.valueOf(previous.get("status"))))
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "초안 또는 반려 계약서만 수정할 수 있습니다.");
+        if (!EDITABLE_STATUSES.contains(String.valueOf(previous.get("status"))))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "종료된 이전 판본 계약서는 수정할 수 없습니다.");
         if (!draft.keySet().stream().allMatch(key -> key.equals("source_text") || FIELDS.contains(key)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "수정 가능한 계약 항목만 입력해 주세요.");
         String source = String.valueOf(draft.getOrDefault("source_text", previous.get("source_text")));
@@ -104,7 +111,7 @@ public class ContractReviewService {
         int changed = bankJdbc.update("UPDATE bank_settlement_db.platform_merchant_contract SET source_text = ?, " +
                 "recipients_text = ?, fee_policy_text = ?, confirm_rule_text = ?, settlement_cycle_text = ?, " +
                 "refund_policy_text = ?, hold_policy_text = ?, comparison_result = NULL " +
-                "WHERE contract_id = ? AND status IN ('DRAFT','REJECTED')",
+                "WHERE contract_id = ? AND status IN ('DRAFT','REJECTED','IN_REVIEW','APPROVED')",
                 source, values[0], values[1], values[2], values[3], values[4], values[5], contractId);
         if (changed != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "계약서 상태가 변경되었습니다. 다시 조회해 주세요.");
         return contract(contractId);
