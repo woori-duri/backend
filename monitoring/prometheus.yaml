@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: wooriduri-spring
+    metrics_path: /actuator/prometheus
+    static_configs:
+      # Jenkins uses host port 8081; Spring container port 8081 is published at 18081.
+      - targets: ["host.docker.internal:18081"]

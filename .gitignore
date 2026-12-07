@@ -89,5 +89,7 @@ Desktop.ini
 .aws/
 .ssh/
 
-# Temporarily exclude monitoring work in progress.
-/monitoring/
+# Local monitoring test artifacts and recovery backups.
+/monitoring/k6/
+/monitoring/backups/
+/monitoring/aws/secrets/

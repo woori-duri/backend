@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 담당자: 김다윤
-# 날짜: 2026-12-06
-# 기능: 테스트한 main 커밋을 EC2에 배포하고 기동 실패 시 이전 컨테이너를 복구합니다.
+# 날짜: 2026-12-07
+# 기능: 테스트한 main 커밋을 API·지표 포트와 함께 EC2에 배포하고 기동 실패 시 이전 컨테이너를 복구합니다.
 set -euo pipefail
 for dependency in docker curl git runuser flock; do
     command -v "$dependency" >/dev/null
@@ -39,7 +39,8 @@ rollback() {
 }
 trap rollback ERR
 docker run -d --name wooriduri-spring --restart unless-stopped \
-    --network bridge -p 8080:8080 --env-file .env "$image" >/dev/null
+    --network bridge -p 8080:8080 -p 8081:8081 --env-file .env \
+    -e MANAGEMENT_SERVER_ADDRESS=0.0.0.0 "$image" >/dev/null
 ready=false
 for attempt in {1..60}; do
     # This protected endpoint returns 401 for an unauthenticated request.
