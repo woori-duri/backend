@@ -1,7 +1,7 @@
 /**
  * 담당자: 최종관
- * 날짜: 2026-12-04
- * 기능: 지급 실행·확정 실패 재시도·조회 규칙과 지급 기준 시각을 적용합니다.
+ * 날짜: 2026-12-07
+ * 기능: 지급 실행·같은 계좌 묶음 송금·확정 실패 재시도·조회 규칙과 지급 기준 시각을 적용합니다.
  */
 package com.woori.wooriduri.corebank.service;
 
@@ -9,6 +9,8 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -76,6 +78,68 @@ public class CoreTransferService {
             facts = payouts.findLockedByPayoutId(payoutId).orElseThrow(this::transferConflict);
         }
         return settle(validation.validateReserved(facts), requestedAt, false);
+    }
+
+    /** 묶음 송금 결과: 묶음 번호(새로 보낸 것이 없으면 null), 이번에 보낸 지급 지시 수와 합계. */
+    public record BatchResult(Long batchId, int paidCount, BigDecimal amount) {}
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 같은 출금 계좌에서 같은 수취 계좌로 가는 지급 지시를 한 트랜잭션에서 한 번에 송금합니다. 잔액은 합계로 한 번만 바꾸고, 지급 지시마다 요청 키·예약·검증·건별 이체·차변/대변 원장은 그대로 남깁니다. 한 건이라도 막히면 묶음 전체가 되돌아갑니다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public BatchResult executeBatch(String actor, String keyPrefix, List<Long> payoutIds) {
+        LocalDateTime requestedAt = utcNow();
+        var approved = new ArrayList<ValidatedPayout>();
+        for (long payoutId : payoutIds) {
+            lockOperation(actor, keyPrefix + payoutId, payoutId, null, requestedAt);
+            var facts = reservations.lockPayout(payoutId);
+            if (facts.existingTransferStatus() != null) {
+                if (!"SUCCEEDED".equals(facts.existingTransferStatus())) {
+                    throw new CoreDepositException(HttpStatus.CONFLICT, "TRANSFER_EXISTS", "기존 이체의 처리 상태를 먼저 확인해주세요.");
+                }
+                continue; // 이미 보낸 지급은 다시 보내지 않는다.
+            }
+            if ("SCHEDULED".equals(facts.instructionStatus())) {
+                reservations.reserveLocked(facts);
+                facts = payouts.findLockedByPayoutId(payoutId).orElseThrow(this::transferConflict);
+            }
+            approved.add(validation.validateReserved(facts));
+        }
+        if (approved.isEmpty()) {
+            return new BatchResult(null, 0, BigDecimal.ZERO);
+        }
+        long from = approved.getFirst().fromAccountId();
+        long to = approved.getFirst().toAccountId();
+        if (approved.stream().anyMatch(p -> p.fromAccountId() != from || p.toAccountId() != to)) {
+            throw new IllegalStateException("묶음 송금은 출금·수취 계좌가 같은 지급 지시만 담을 수 있습니다.");
+        }
+        BigDecimal total = approved.stream().map(ValidatedPayout::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        LocalDateTime completedAt = utcNow();
+        BigDecimal fromBalance = transfers.lockBalance(from);
+        BigDecimal toBalance = transfers.lockBalance(to);
+        // 계좌 잔액은 합계로 한 번만 바뀐다.
+        if (!transfers.debitHeldFunds(from, total, completedAt) || !transfers.creditRecipient(to, total, completedAt)) {
+            throw transferConflict();
+        }
+        long batchId = transfers.insertBatch(from, to, approved.size(), total, requestedAt, completedAt);
+        for (var payout : approved) {
+            if (!transfers.consumeDepositReservation(payout.depositId(), payout.amount())
+                || !transfers.markPaid(payout.payoutId(), payout.amount())) {
+                throw transferConflict();
+            }
+            String payloadHash = CoreDepositService.hash(Long.toString(payout.payoutId()), Long.toString(payout.depositId()),
+                Long.toString(from), Long.toString(to), payout.amount().toPlainString());
+            transfers.insertCompleted(payout, payloadHash, requestedAt, completedAt);
+            transfers.insertBatchItem(batchId, payout.payoutId());
+            // 원장은 지급 지시마다 남기고, 잔액은 묶음 안에서 순서대로 이어 계산한다. 마지막 줄이 실제 잔액과 같다.
+            fromBalance = fromBalance.subtract(payout.amount());
+            toBalance = toBalance.add(payout.amount());
+            transfers.insertLedgerWithBalance(payout.payoutId(), from, "DEBIT", payout.amount(), fromBalance, completedAt);
+            transfers.insertLedgerWithBalance(payout.payoutId(), to, "CREDIT", payout.amount(), toBalance, completedAt);
+        }
+        return new BatchResult(batchId, approved.size(), total);
     }
 
     /**

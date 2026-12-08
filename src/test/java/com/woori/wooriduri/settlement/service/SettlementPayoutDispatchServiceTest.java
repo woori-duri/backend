@@ -3,6 +3,11 @@
  * 날짜: 2026-12-04
  * 기능: 지급 조건 재검증·양측 지시 생성·중단 후 재전달·계정계 차단 및 명시적 재시도를 검증합니다.
  */
+/**
+ * 담당자: 최종관
+ * 날짜: 2026-12-07
+ * 기능: 지급 지시 이체를 같은 계좌 묶음 송금으로 바꾼 것에 맞춰 묶음 전달과 묶음 실패 시 한 건씩 다시 보내는 동작을 검증하도록 고쳤습니다.
+ */
 package com.woori.wooriduri.settlement.service;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -53,6 +58,9 @@ class SettlementPayoutDispatchServiceTest {
         when(checks.findAllLocked(eq(List.of(1L)),any(LocalDateTime.class))).thenReturn(List.of(facts(due,platformFee)));
         when(instructions.insertInstructions(eq(1L),any(LocalDateTime.class))).thenReturn(platformFee?2:1);
     }
+    private CoreTransferService.BatchResult batch(int count) {
+        return new CoreTransferService.BatchResult(1L,count,new java.math.BigDecimal("10000"));
+    }
     private CoreTransferResponse succeeded(long id) {
         return new CoreTransferResponse(Long.toString(id),"1","1","2","10000","synthetic","SUCCEEDED",1,null,null,null);
     }
@@ -64,16 +72,38 @@ class SettlementPayoutDispatchServiceTest {
      */
     @Test void preparesBothRecipientsAndUsesStableInstructionKeys() {
         prepare(true,true);
-        when(instructions.findPendingAfter(0)).thenReturn(List.of(10L,11L));
-        when(transfers.execute("settlement-batch","settlement-payout-10","10")).thenReturn(succeeded(10));
-        when(transfers.execute("settlement-batch","settlement-payout-11","11")).thenReturn(succeeded(11));
+        when(instructions.findPendingGroups()).thenReturn(List.of(List.of(10L),List.of(11L)));
+        when(transfers.executeBatch("settlement-batch","settlement-payout-",List.of(10L))).thenReturn(batch(1));
+        when(transfers.executeBatch("settlement-batch","settlement-payout-",List.of(11L))).thenReturn(batch(1));
         var result=service.dispatchPayable(asOf);
         assertEquals(1,result.preparedItems());assertEquals(2,result.createdInstructions());assertEquals(2,result.paidInstructions());
         var order=inOrder(instructions,transfers);
         verify(checks).findAllLocked(List.of(1L),asOf);
         order.verify(instructions).insertInstructions(1,asOf);
-        order.verify(transfers).execute("settlement-batch","settlement-payout-10","10");
-        order.verify(transfers).execute("settlement-batch","settlement-payout-11","11");
+        order.verify(transfers).executeBatch("settlement-batch","settlement-payout-",List.of(10L));
+        order.verify(transfers).executeBatch("settlement-batch","settlement-payout-",List.of(11L));
+    }
+
+    /**
+     * 담당자: 최종관
+     * 날짜: 2026-12-07
+     * 기능: 같은 계좌 지급은 한 번에 보내고, 묶음 중 한 건이 막히면 한 건씩 다시 보내 막힌 건만 실패로 남는지 검증합니다.
+     */
+    @Test void sendsSameAccountInstructionsTogetherAndSplitsWhenOneIsBlocked() {
+        when(instructions.findPendingGroups()).thenReturn(List.of(List.of(10L,11L,12L)));
+        when(transfers.executeBatch("settlement-batch","settlement-payout-",List.of(10L,11L,12L))).thenThrow(
+            new CoreDepositException(HttpStatus.CONFLICT,"PAYOUT_NOT_DUE","지급일 전"));
+        when(transfers.executeBatch("settlement-batch","settlement-payout-",List.of(10L))).thenReturn(batch(1));
+        when(transfers.executeBatch("settlement-batch","settlement-payout-",List.of(11L))).thenThrow(
+            new CoreDepositException(HttpStatus.CONFLICT,"PAYOUT_NOT_DUE","지급일 전"));
+        when(transfers.executeBatch("settlement-batch","settlement-payout-",List.of(12L))).thenReturn(batch(1));
+        var result=service.dispatchPayable();
+        assertEquals(2,result.paidInstructions());assertEquals(1,result.failedInstructions());
+        assertEquals(1,result.reasons().get("PAYOUT_NOT_DUE"));
+        reset(transfers);
+        when(transfers.executeBatch("settlement-batch","settlement-payout-",List.of(10L,11L,12L))).thenReturn(batch(3));
+        assertEquals(3,service.dispatchPayable().paidInstructions());
+        verify(transfers,times(1)).executeBatch(anyString(),anyString(),anyList());
     }
 
     @Test void blocksStalePayableResultWhenDueTimeHasNotArrived() {
@@ -85,15 +115,15 @@ class SettlementPayoutDispatchServiceTest {
     }
 
     @Test void resumesExistingInstructionsWithoutCreatingNewOnes() {
-        when(instructions.findPendingAfter(0)).thenReturn(List.of(11L));
-        when(transfers.execute("settlement-batch","settlement-payout-11","11")).thenReturn(succeeded(11));
+        when(instructions.findPendingGroups()).thenReturn(List.of(List.of(11L)));
+        when(transfers.executeBatch("settlement-batch","settlement-payout-",List.of(11L))).thenReturn(batch(1));
         assertEquals(1,service.dispatchPayable().paidInstructions());
         verify(instructions,never()).insertInstructions(anyLong(),any(LocalDateTime.class));
     }
 
     @Test void reportsCoreBlockingAndDoesNotAutomaticallyRetryFailedTransfers() {
-        when(instructions.findPendingAfter(0)).thenReturn(List.of(10L));
-        when(transfers.execute(anyString(),anyString(),eq("10"))).thenThrow(
+        when(instructions.findPendingGroups()).thenReturn(List.of(List.of(10L)));
+        when(transfers.executeBatch(anyString(),anyString(),eq(List.of(10L)))).thenThrow(
             new CoreDepositException(HttpStatus.CONFLICT,"TRANSFER_EXISTS","확정 실패 확인 필요"));
         var result=service.dispatchPayable();
         assertEquals(1,result.failedInstructions());assertEquals(1,result.reasons().get("TRANSFER_EXISTS"));
