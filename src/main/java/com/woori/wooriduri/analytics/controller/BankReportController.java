@@ -1,7 +1,7 @@
 /**
  * 담당자: 최윤하
- * 날짜: 2026-12-07
- * 기능: 검증된 은행 사용자 요청을 정보계 리포트와 금융 AI 분석 경로로 전달합니다.
+ * 날짜: 2026-12-08
+ * 기능: 검증된 은행 사용자 요청과 금융 AI 분석의 대화 문맥을 정보계로 전달합니다.
  */
 package com.woori.wooriduri.analytics.controller;
 
@@ -62,39 +62,49 @@ public class BankReportController {
      */
     @GetMapping("/{report:filters|statistics|models|forecast|anomalies|merchant-clustering|payment-clustering|association-rules}")
     public ResponseEntity<byte[]> getReport(@PathVariable("report") String report, HttpServletRequest request) {
-        return forward(buildRequest(report, request, bankRole(request)));
+        return forward(buildRequest(report, request, bankPrincipal(request).role().name()), false);
     }
 
     /**
      * 담당자: 최윤하
-     * 날짜: 2026-12-07
-     * 기능: 은행 로그인 역할과 검증된 질문 하나를 금융 AI 서버로 전달합니다.
+     * 날짜: 2026-12-08
+     * 기능: 인증된 은행 사용자와 역할, 검증된 질문 및 선택적 대화 토큰을 금융 AI 서버로 전달합니다.
      */
     @PostMapping(value = "/chat", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<byte[]> chat(@RequestBody Map<String, Object> body, HttpServletRequest request) {
-        String role = bankRole(request);
-        if (body.size() != 1 || !(body.get("question") instanceof String question)
+        LoginPrincipal principal = bankPrincipal(request);
+        if (body.keySet().stream().anyMatch(key -> !key.equals("question") && !key.equals("context_token"))
+                || !(body.get("question") instanceof String question)
                 || question.isBlank() || question.codePointCount(0, question.length()) > 1000) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid question");
         }
         var target = UriComponentsBuilder.fromUri(analyticsUrl).pathSegment("api", "analytics", "chat").build().toUri();
-        byte[] payload = JSON.writeValueAsBytes(Map.of("question", question.strip()));
+        Map<String, String> chatBody = new HashMap<>();
+        chatBody.put("question", question.strip());
+        if (body.get("context_token") != null) {
+            if (!(body.get("context_token") instanceof String token) || token.isEmpty() || token.length() > 16384) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid context token");
+            }
+            chatBody.put("context_token", token);
+        }
+        byte[] payload = JSON.writeValueAsBytes(chatBody);
         return forward(HttpRequest.newBuilder(target)
                 .timeout(Duration.ofSeconds(210))
                 .header("Accept", MediaType.APPLICATION_JSON_VALUE)
                 .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
                 .header("X-Analytics-Key", internalKey)
-                .header("X-Analytics-Role", role)
+                .header("X-Analytics-Role", principal.role().name())
+                .header("X-Analytics-User", Long.toString(principal.userId()))
                 .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
-                .build());
+                .build(), true);
     }
 
     /**
      * 담당자: 최윤하
-     * 날짜: 2026-12-07
-     * 기능: 세션이 확인한 은행 역할과 서비스 인증 설정을 검사합니다.
+     * 날짜: 2026-12-08
+     * 기능: 은행 역할과 서비스 인증 설정을 검사한 뒤 세션의 인증 주체를 반환합니다.
      */
-    private String bankRole(HttpServletRequest request) {
+    private LoginPrincipal bankPrincipal(HttpServletRequest request) {
         if (!(request.getUserPrincipal() instanceof LoginPrincipal principal)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
@@ -105,19 +115,19 @@ public class BankReportController {
         if (internalKey.isBlank()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Analytics credentials are unavailable");
         }
-        return principal.role().name();
+        return principal;
     }
 
     /**
      * 담당자: 최윤하
-     * 날짜: 2026-12-07
-     * 기능: 기존 내부 리포트 응답 정책으로 정보계 응답을 중계합니다.
+     * 날짜: 2026-12-08
+     * 기능: 기존 리포트 응답 정책을 유지하고 채팅의 문맥 충돌 응답을 중계합니다.
      */
-    private ResponseEntity<byte[]> forward(HttpRequest outbound) {
+    private ResponseEntity<byte[]> forward(HttpRequest outbound, boolean chat) {
         try {
             var response = client.send(outbound, HttpResponse.BodyHandlers.ofByteArray());
             int status = response.statusCode();
-            if (status != 200 && status != 422 && status != 503) {
+            if (status != 200 && status != 422 && status != 503 && !(chat && status == 409)) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Unexpected analytics response");
             }
             return ResponseEntity.status(status)
