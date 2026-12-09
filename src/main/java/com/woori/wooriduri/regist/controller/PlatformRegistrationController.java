@@ -1,3 +1,4 @@
+/** 담당자: 최윤하 | 날짜: 2026-12-09 | 기능: 은행 리포트에서 플랫폼 이름 목록을 조회할 수 있게 합니다. */
 /**
  * 담당자: 김수아
  * 날짜: 2026-12-02
@@ -98,5 +99,10 @@ public class PlatformRegistrationController {
     @GetMapping("/bank-platforms")
     public List<Map<String, Object>> bankPlatforms(@RequestParam String name) {
         return lookup.findBankPlatforms(name);
+    }
+
+    @GetMapping("/bank-platforms/names")
+    public List<Map<String, Object>> bankPlatformNames() {
+        return lookup.findBankPlatformNames();
     }
 }
