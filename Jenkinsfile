@@ -10,7 +10,7 @@ pipeline {
     triggers { githubPush() }
 
     parameters {
-        booleanParam(name: 'DEPLOY_EC2', defaultValue: true, description: '기본값은 테스트 성공 후 Spring 자동 배포입니다. 수동 검증만 할 때 해제하세요. 컨테이너 교체 중 잠시 중단됩니다.')
+        booleanParam(name: 'DEPLOY_EC2', defaultValue: true, description: '기본값은 테스트 성공 후 Spring 자동 배포입니다. 수동 검증만 할 때 해제하세요. Spring A 성공 후 Spring B에 순차 배포합니다.')
     }
 
     options {
@@ -80,23 +80,28 @@ pipeline {
                     set +x
                     revision=$(git rev-parse HEAD)
                     encoded=$(base64 < scripts/deploy-ec2.sh | tr -d '[:space:]')
-                    printf '{"DocumentName":"AWS-RunShellScript","InstanceIds":["i-0045a937b36fb6cc9"],"Parameters":{"commands":["echo %s | base64 -d | bash -s -- %s"],"executionTimeout":["1800"]}}' "$encoded" "$revision" > ssm-deploy.json
                     export AWS_PROFILE=wooriduri AWS_DEFAULT_REGION=ap-northeast-2 AWS_PAGER=
-                    command_id=$(aws ssm send-command --cli-input-json file://ssm-deploy.json --query Command.CommandId --output text)
-                    echo "SSM deployment command: $command_id"
-                    for attempt in $(seq 1 400); do
-                        status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id i-0045a937b36fb6cc9 --query Status --output text 2>/dev/null) || {
-                            sleep 5
-                            continue
-                        }
-                        case "$status" in
-                            Success) echo 'EC2 deployment succeeded'; exit 0 ;;
-                            Pending|InProgress|Delayed) sleep 5 ;;
-                            *) echo "EC2 deployment failed: $status. Inspect the SSM command in AWS."; exit 1 ;;
-                        esac
+                    for instance_id in i-0045a937b36fb6cc9 i-0ea06b72e3617c5f6; do
+                        printf '{"DocumentName":"AWS-RunShellScript","InstanceIds":["%s"],"Parameters":{"commands":["echo %s | base64 -d | bash -s -- %s"],"executionTimeout":["1800"]}}' "$instance_id" "$encoded" "$revision" > ssm-deploy.json
+                        command_id=$(aws ssm send-command --cli-input-json file://ssm-deploy.json --query Command.CommandId --output text)
+                        echo "SSM deployment command: $command_id"
+                        succeeded=false
+                        for attempt in $(seq 1 400); do
+                            status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance_id" --query Status --output text 2>/dev/null) || {
+                                sleep 5
+                                continue
+                            }
+                            case "$status" in
+                                Success) echo "EC2 deployment succeeded: $instance_id"; succeeded=true; break ;;
+                                Pending|InProgress|Delayed) sleep 5 ;;
+                                *) echo "EC2 deployment failed: $status. Inspect the SSM command in AWS."; exit 1 ;;
+                            esac
+                        done
+                        if [ "$succeeded" != true ]; then
+                            echo "Stopped waiting for $instance_id; check the SSM command before retrying."
+                            exit 1
+                        fi
                     done
-                    echo 'Stopped waiting; check the SSM command before retrying.'
-                    exit 1
                 '''
             }
         }
