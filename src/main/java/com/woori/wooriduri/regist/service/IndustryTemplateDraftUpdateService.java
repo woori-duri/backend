@@ -3,6 +3,11 @@
  * 날짜: 2026-12-01
  * 기능: 업종 템플릿 초안과 담당자가 추가한 수취 대상의 저장값을 검증합니다.
  */
+/**
+ * 담당자: 최윤하
+ * 날짜: 2026-12-08
+ * 기능: 저장된 정책의 근거 요약을 법령별 조회 응답에 다시 구성합니다.
+ */
 package com.woori.wooriduri.regist.service;
 
 import com.woori.wooriduri.regist.repository.IndustryTemplateRepository;
@@ -156,6 +161,7 @@ public class IndustryTemplateDraftUpdateService {
     }
 
     // 담당자: 최종관 / 날짜: 2026-12-05 / 기능: 비어 있을 수 있는 JSON 칸(refund_policy 등)이 NULL이면 목록 조회 전체가 500으로 실패하던 문제를 고쳐, NULL은 JSON null로 응답합니다.
+    // 담당자: 최윤하 / 날짜: 2026-12-08 / 기능: 저장된 정책에서 인용 법령의 요약을 복원합니다.
     private Map<String, Object> asResponse(IndustryTemplate template) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("template_id", template.getTemplateId());
@@ -165,18 +171,27 @@ public class IndustryTemplateDraftUpdateService {
         result.put("approved_by", template.getApprovedBy());
         result.put("approved_at", template.getApprovedAt());
         result.put("rejection_reason", template.getRejectionReason());
-        result.put("recipients", json(template.getRecipients()));
-        result.put("fee_policy", json(template.getFeePolicy()));
-        result.put("confirm_rule", json(template.getConfirmRule()));
-        result.put("settlement_cycle", json(template.getSettlementCycle()));
-        result.put("refund_policy", json(template.getRefundPolicy()));
-        result.put("custom_fields", json(template.getCustomFields()));
-        result.put("law_refs", json(template.getLawRefs()));
+        var recipients = json(template.getRecipients());
+        result.put("recipients", recipients);
+        var feePolicy = json(template.getFeePolicy());
+        result.put("fee_policy", feePolicy);
+        var confirmRule = json(template.getConfirmRule());
+        result.put("confirm_rule", confirmRule);
+        var settlementCycle = json(template.getSettlementCycle());
+        result.put("settlement_cycle", settlementCycle);
+        var refundPolicy = json(template.getRefundPolicy());
+        result.put("refund_policy", refundPolicy);
+        var customFields = json(template.getCustomFields());
+        result.put("custom_fields", customFields);
+        var lawRefs = json(template.getLawRefs());
+        result.put("law_refs", lawRefs);
         industries.findById(template.getIndustryId()).ifPresent(industry -> result.put("industry", Map.of(
                 "industry_id", industry.getIndustryId(), "industry_code", industry.getIndustryCode(),
                 "industry_name", industry.getIndustryName(), "is_active", industry.getIsActive())));
         var citedIds = new java.util.LinkedHashSet<Long>();
-        for (var ref : json(template.getLawRefs()))
+        var evidenceSummaries = LawEvidenceSummaries.collect(recipients, feePolicy, confirmRule,
+                settlementCycle, refundPolicy, customFields);
+        for (var ref : lawRefs)
             if (ref.path("law_id").canConvertToLong()) citedIds.add(ref.path("law_id").longValue());
         result.put("laws", laws.findAllById(citedIds).stream().map(law -> {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -185,6 +200,8 @@ public class IndustryTemplateDraftUpdateService {
             item.put("provision", law.getProvision()); item.put("version_label", law.getVersionLabel());
             item.put("effective_from", law.getEffectiveFrom()); item.put("verified_at", law.getVerifiedAt());
             item.put("source_text", law.getSourceText()); item.put("source_url", law.getSourceUrl());
+            var summary = evidenceSummaries.get(law.getLawId());
+            if (summary != null) item.put("summary", summary);
             return item;
         }).toList());
         return result;

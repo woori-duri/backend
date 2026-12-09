@@ -1,3 +1,4 @@
+/** 담당자: 최윤하 | 날짜: 2026-12-09 | 기능: 템플릿 심사 상태와 관계없이 은행 플랫폼의 이름을 조회합니다. */
 /**
  * 담당자: 김수아
  * 날짜: 2026-12-02
@@ -384,5 +385,10 @@ public class PlatformRegistrationLookupService {
         return bankJdbc.queryForList(
                 "SELECT platform_id, platform_code, platform_name, industry_id FROM bank_settlement_db.platform " +
                         "WHERE platform_name = ? ORDER BY platform_id", name.trim());
+    }
+
+    public List<Map<String, Object>> findBankPlatformNames() {
+        return bankJdbc.queryForList(
+                "SELECT platform_id, platform_code, platform_name FROM bank_settlement_db.platform ORDER BY platform_id");
     }
 }

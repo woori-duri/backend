@@ -3,6 +3,11 @@
  * 날짜: 2026-12-01
  * 기능: 검증된 AI 응답과 법령 요약을 검토용 템플릿 초안으로 구성합니다.
  */
+/**
+ * 담당자: 최윤하
+ * 날짜: 2026-12-08
+ * 기능: 생성 응답과 저장본 조회가 같은 법령별 요약 수집 로직을 사용합니다.
+ */
 package com.woori.wooriduri.regist.service;
 
 import com.woori.wooriduri.regist.client.ClaudeClient;
@@ -116,13 +121,8 @@ public class IndustryTemplateService {
         result.put("law_refs", draft.law_refs());
         result.put("industry", Map.of("industry_id", industry.getIndustryId(), "industry_code", industry.getIndustryCode(),
                 "industry_name", industry.getIndustryName(), "is_active", industry.getIsActive()));
-        Map<Long, String> evidenceSummaries = new LinkedHashMap<>();
-        collectEvidenceSummaries(draft.recipients(), evidenceSummaries);
-        collectEvidenceSummaries(draft.fee_policy(), evidenceSummaries);
-        collectEvidenceSummaries(draft.confirm_rule(), evidenceSummaries);
-        collectEvidenceSummaries(draft.settlement_cycle(), evidenceSummaries);
-        collectEvidenceSummaries(draft.refund_policy(), evidenceSummaries);
-        collectEvidenceSummaries(draft.custom_fields(), evidenceSummaries);
+        var evidenceSummaries = LawEvidenceSummaries.collect(draft.recipients(), draft.fee_policy(),
+                draft.confirm_rule(), draft.settlement_cycle(), draft.refund_policy(), draft.custom_fields());
         var citedIds = new java.util.LinkedHashSet<Long>();
         for (var ref : draft.law_refs()) if (ref.path("law_id").canConvertToLong()) citedIds.add(ref.path("law_id").longValue());
         result.put("laws", sources.stream().filter(law -> citedIds.contains(law.getLawId())).map(law -> {
@@ -144,26 +144,4 @@ public class IndustryTemplateService {
         result.put("needs_review", true);
         return result;
     }
-
-    /**
-     * 담당자: 김수아
-     * 날짜: 2026-12-01
-     * 기능: 각 항목의 최소 근거 요약을 법령 ID별 화면 표시 데이터로 모읍니다.
-     */
-    private void collectEvidenceSummaries(tools.jackson.databind.JsonNode node, Map<Long, String> summaries) {
-        if (node == null) return;
-        if (node.isObject()) {
-            var basis = node.path("basis");
-            String summary = basis.path("summary").asText("").trim();
-            if (!summary.isBlank() && basis.path("law_ids").isArray()) {
-                for (var id : basis.path("law_ids")) {
-                    if (id.canConvertToLong()) summaries.putIfAbsent(id.longValue(), summary);
-                }
-            }
-            node.properties().forEach(entry -> collectEvidenceSummaries(entry.getValue(), summaries));
-        } else if (node.isArray()) {
-            node.forEach(item -> collectEvidenceSummaries(item, summaries));
-        }
-    }
 }
-
