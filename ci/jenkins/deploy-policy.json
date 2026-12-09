@@ -8,7 +8,8 @@
       "Resource": [
         "arn:aws:ssm:ap-northeast-2::document/AWS-RunShellScript",
         "arn:aws:ec2:ap-northeast-2:861341509638:instance/i-0045a937b36fb6cc9",
-        "arn:aws:ec2:ap-northeast-2:861341509638:instance/i-0c54af4576862f420"
+        "arn:aws:ec2:ap-northeast-2:861341509638:instance/i-0c54af4576862f420",
+        "arn:aws:ec2:ap-northeast-2:861341509638:instance/i-0ea06b72e3617c5f6"
       ]
     },
     {
